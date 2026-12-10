@@ -11,7 +11,8 @@ local** (2–4 no mesmo aparelho, com cortina de privacidade) e **Sala Online
 P2P** (código de 4 letras, link `?room=XXXX`, até 4 jogadores).
 
 Publicado em: https://ederdandan.github.io/5-towers/
-Integrado ao Game Center: https://ederdandan.github.io/game-center/
+Game Center: integração pronta (adaptador + entrada do `games.json`),
+aplicação no hub pendente — ver "O que ainda falta testar de verdade".
 
 ## Análise resumida (do arquivo original)
 
@@ -153,9 +154,10 @@ quando o jogador caído fosse o maior lanceiro.
   `5towers_guild_profile_v1` (só `name`/`avatar`) a partir do perfil do hub
   (`gc={v:1,id,n,e,c,p}`); **nunca** apaga moedas, temas, lojinha ou
   medalhas. Perfil semeado pula o onboarding.
-- Entrada para `games.json` em `game-center-entry.json` (também aplicada
-  no repo do Game Center): `slug: 5-towers`, `category: cartas`,
-  `image: ../5-towers/icon-512.png`, `color: #2a170c`, `online: true`.
+- Entrada para `games.json` em `game-center-entry.json` (pronta para aplicar
+  no repo do Game Center — aplicação pendente): `slug: 5-towers`,
+  `category: cartas`, `image: ../5-towers/icon-512.png`, `color: #2a170c`,
+  `online: true`.
 
 ## Arquivos
 
