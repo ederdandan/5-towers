@@ -1,0 +1,2913 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<!-- gc-bridge:start -->
+<script>
+/* Game Center SSO bridge v1 — fonte: game-center/bridge/ (não editar no jogo; rode bridge/inject.mjs) */
+(function (adapt) {
+  try {
+    var HUB_KEY = 'gc_player_profile';
+    var MARK = 'gc_profile=';
+    var ls = window.localStorage;
+
+    // Valida e normaliza o perfil do hub. Qualquer campo inválido é descartado.
+    function valid(p) {
+      if (!p || typeof p !== 'object' || p.v !== 1) return null;
+      var n = String(p.n == null ? '' : p.n).replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 12);
+      if (n.length < 2) return null;
+      var out = { v: 1, id: String(p.id || '').slice(0, 64), n: n, ts: Number(p.ts) || 0 };
+      if (typeof p.e === 'string' && p.e.length > 0 && p.e.length <= 16 && !/[<>"'&]/.test(p.e)) out.e = p.e;
+      if (typeof p.c === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.c)) out.c = p.c;
+      if (typeof p.p === 'string' && p.p.length <= 12000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(p.p)) out.p = p.p;
+      return out;
+    }
+
+    function decode(s) {
+      s = s.replace(/-/g, '+').replace(/_/g, '/');
+      while (s.length % 4) s += '=';
+      var bin = atob(s);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return JSON.parse(new TextDecoder().decode(bytes));
+    }
+
+    function read(k) {
+      try { return JSON.parse(ls.getItem(k)); } catch (e) { return null; }
+    }
+
+    function write(k, v) {
+      try { ls.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; }
+    }
+
+    // 1. Hash vindo do hub: lê, valida e remove SÓ o trecho gc_profile=
+    //    (preserva ?room=, #sala= e qualquer outro fragmento; replaceState não dispara hashchange).
+    var fromHub = null;
+    var hash = location.hash;
+    if (hash.indexOf(MARK) >= 0) {
+      var keep = [];
+      hash.slice(1).split('&').forEach(function (part) {
+        if (part.indexOf(MARK) === 0) {
+          try { fromHub = valid(decode(part.slice(MARK.length))); } catch (e) { fromHub = null; }
+        } else if (part) {
+          keep.push(part);
+        }
+      });
+      try {
+        history.replaceState(history.state, '', location.pathname + location.search + (keep.length ? '#' + keep.join('&') : ''));
+      } catch (e) {}
+      if (fromHub) write(HUB_KEY, fromHub);
+    }
+
+    // 2. Perfil do hub: o recém-chegado ou o salvo (mesma origem ederdandan.github.io).
+    var gc = fromHub || valid(read(HUB_KEY));
+    if (!gc) return; // nunca usou o hub: jogo segue 100% como antes
+    window.GC_PLAYER = gc;
+
+    // 3. Adaptador do jogo. Regra: veio do hub → atualiza nome/avatar (merge);
+    //    acesso direto → só semeia se o jogo ainda não tem perfil. Nunca apaga stats/ids.
+    if (adapt) adapt(gc, !!fromHub, read, write);
+  } catch (e) { /* falha silenciosa: o jogo segue normal */ }
+})(function (gc, fromHub, read, write) {
+  // Perfil do 5 Towers: localStorage '5towers_guild_profile_v1' =
+  // { name, avatar (data URL), coins, theme, unlockedCardbacks,
+  //   equippedCardback, unlockedFrames, equippedFrame, unlockedMedals,
+  //   lastBonusDate }. O adaptador só mexe em name/avatar: moedas, temas,
+  //   lojinha e medalhas ficam intactos. Semear o perfil já pula o onboarding
+  // (o jogo só o abre quando não há perfil salvo).
+  var K = '5towers_guild_profile_v1';
+  var cur = read(K);
+  if (!cur || typeof cur !== 'object') cur = null;
+  if (cur && cur.name && !fromHub) return;
+  var next = Object.assign({}, cur || {});
+  next.name = gc.n;
+  if (gc.p) {
+    next.avatar = gc.p;
+  } else if (gc.e) {
+    // Avatar SVG com o emoji do hub (o jogo não expõe makeAvatarSvgUrl aqui:
+    // o bridge roda no <head>, antes do script do jogo).
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">'
+      + '<rect width="128" height="128" rx="64" fill="#d97706"/>'
+      + '<circle cx="64" cy="64" r="58" fill="none" stroke="#fde047" stroke-opacity="0.65" stroke-width="3"/>'
+      + '<text x="64" y="78" font-size="56" text-anchor="middle">' + gc.e + '</text></svg>';
+    try { next.avatar = 'data:image/svg+xml;utf8,' + encodeURIComponent(svg); } catch (e) { /* mantém avatar atual */ }
+  }
+  write(K, next);
+});
+</script>
+<!-- gc-bridge:end -->
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#2a170c" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <title>5 Towers • Edição Tabuleiro & Guilda P2P</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- PeerJS para Multiplayer P2P Zero-Backend (GitHub Pages Ready) -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <!-- Motor de salas P2P (vendored, v0.1.2) -->
+  <script src="room-net.js"></script>
+  <!-- Tipografia Temática de Tabuleiro -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;900&family=Fredoka:wght@500;600;700&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+  <style>
+    /* ==========================================================================
+       TEMAS VISUAIS INSPIRADOS NO TABULEIRO ILUSTRADO ORIGINAL
+       ========================================================================== */
+    :root, [data-theme="classico"] {
+      --panel-bg: rgba(42, 24, 13, 0.90);
+      --border-main: #e5a93c;
+      --border-soft: rgba(245, 198, 111, 0.35);
+      --text-main: #fffaf0;
+      --text-muted: #e6d3b3;
+      --accent: #f6b93b;
+      --table-bg: radial-gradient(circle at 50% 0%, rgba(122, 184, 212, 0.28) 0%, transparent 52%),
+                  repeating-linear-gradient(90deg, rgba(255,255,255,0.025) 0px, rgba(255,255,255,0.025) 2px, transparent 2px, transparent 30px),
+                  linear-gradient(180deg, #244a6b 0%, #442715 36%, #28150a 100%);
+    }
+
+    [data-theme="vitral"] {
+      --panel-bg: rgba(22, 20, 46, 0.90);
+      --border-main: #a78bfa;
+      --border-soft: rgba(167, 139, 250, 0.35);
+      --text-main: #f5f3ff;
+      --text-muted: #c4b5fd;
+      --accent: #c084fc;
+      --table-bg: radial-gradient(circle at 50% 10%, rgba(139, 92, 246, 0.32) 0%, transparent 55%),
+                  linear-gradient(180deg, #17153b 0%, #2e236c 45%, #110e26 100%);
+    }
+
+    [data-theme="pergaminho"] {
+      --panel-bg: rgba(58, 43, 27, 0.92);
+      --border-main: #d97706;
+      --border-soft: rgba(217, 179, 124, 0.4);
+      --text-main: #fef9c3;
+      --text-muted: #e7d5b2;
+      --accent: #f59e0b;
+      --table-bg: radial-gradient(circle at 50% 25%, #694e32 0%, #302113 92%);
+    }
+
+    [data-theme="jardim"] {
+      --panel-bg: rgba(15, 44, 37, 0.91);
+      --border-main: #34d399;
+      --border-soft: rgba(52, 211, 153, 0.35);
+      --text-main: #ecfdf5;
+      --text-muted: #a7f3d0;
+      --accent: #fbbf24;
+      --table-bg: linear-gradient(180deg, #134e4a 0%, #14532d 46%, #09241c 100%);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    body {
+      margin: 0;
+      font-family: 'Inter', sans-serif;
+      background-color: #28150a;
+      background-image: var(--table-bg);
+      color: var(--text-main);
+      min-height: 100dvh;
+      overflow-x: hidden;
+    }
+
+    .font-title { font-family: 'Cinzel', serif; }
+    .font-number { font-family: 'Fredoka', sans-serif; }
+
+    .board-panel {
+      background: var(--panel-bg);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 2px solid var(--border-soft);
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    }
+
+    .board-gold-frame {
+      border-color: var(--border-main);
+      box-shadow: 0 0 24px rgba(246, 185, 59, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    }
+
+    /* Molduras de Avatar Equipáveis */
+    .frame-classic { border: 2px solid #fbbf24; }
+    .frame-imperial {
+      border: 3px solid #fde047;
+      box-shadow: 0 0 12px #f59e0b, inset 0 0 6px #fef08a;
+    }
+    .frame-arcane {
+      border: 3px solid #c084fc;
+      box-shadow: 0 0 14px #a855f7;
+      animation: pulseFrame 2.2s infinite ease-in-out;
+    }
+    .frame-emerald {
+      border: 3px solid #34d399;
+      box-shadow: 0 0 14px #10b981;
+    }
+
+    @keyframes pulseFrame {
+      0%, 100% { box-shadow: 0 0 8px #a855f7; }
+      50% { box-shadow: 0 0 18px #e879f9; }
+    }
+
+    /* Cartas Ilustradas Estilo Board Game */
+    .bg-card {
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease;
+      cursor: pointer;
+      box-shadow: 0 7px 15px rgba(0, 0, 0, 0.48);
+    }
+
+    .bg-card:hover:not(.blocked-cone) {
+      transform: translateY(-7px) scale(1.03);
+      z-index: 25;
+    }
+
+    .bg-card.selected {
+      transform: translateY(-13px) scale(1.06);
+      box-shadow: 0 0 0 3px #fde047, 0 16px 28px rgba(0, 0, 0, 0.68);
+      z-index: 30;
+    }
+
+    .bg-card.hint-glow {
+      animation: pulseCardHint 1.25s infinite ease-in-out;
+      box-shadow: 0 0 0 3px #4ade80, 0 0 24px #22c55e;
+    }
+
+    .bg-card.blocked-cone {
+      filter: grayscale(0.55) brightness(0.75);
+      cursor: not-allowed;
+    }
+
+    @keyframes pulseCardHint {
+      0%, 100% { transform: translateY(-4px) scale(1.02); }
+      50% { transform: translateY(-11px) scale(1.06); }
+    }
+
+    /* Empilhamento Vertical Realista das 5 Torres */
+    .tower-column {
+      min-height: 225px;
+      transition: all 0.25s ease;
+    }
+
+    .stacked-card-item {
+      transition: transform 0.2s ease;
+      box-shadow: 0 -3px 8px rgba(0, 0, 0, 0.35), 0 4px 10px rgba(0, 0, 0, 0.45);
+    }
+
+    .stacked-card-item:hover {
+      transform: translateY(-3px) scale(1.02);
+      z-index: 40 !important;
+    }
+
+    /* Stickers Flutuantes */
+    @keyframes stickerPopFloat {
+      0% { opacity: 0; transform: translateY(35px) scale(0.4) rotate(-10deg); }
+      18% { opacity: 1; transform: translateY(-8px) scale(1.15) rotate(5deg); }
+      78% { opacity: 1; transform: translateY(-44px) scale(1) rotate(-3deg); }
+      100% { opacity: 0; transform: translateY(-90px) scale(0.85) rotate(4deg); }
+    }
+
+    .sticker-bubble {
+      animation: stickerPopFloat 2.7s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 999px; }
+  </style>
+</head>
+<body data-theme="classico" class="flex flex-col justify-between">
+
+  <!-- CAMADA DE STICKERS FLUTUANTES -->
+  <div id="sticker-stage" class="fixed inset-0 pointer-events-none z-50 overflow-hidden flex items-center justify-center"></div>
+
+  <!-- NOTIFICAÇÕES TOAST -->
+  <div id="toast-container" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 items-center pointer-events-none w-11/12 max-w-md"></div>
+
+  <!-- ==========================================================================
+       CABEÇALHO PRINCIPAL
+       ========================================================================== -->
+  <header class="board-panel sticky top-0 z-40 px-3 py-2 sm:px-6 flex items-center justify-between gap-2 border-b-2 border-amber-500/40">
+    <div class="flex items-center gap-2.5">
+      <div class="w-10 h-10 rounded-xl bg-gradient-to-b from-amber-300 via-amber-500 to-amber-700 p-0.5 shadow-lg shrink-0">
+        <div class="w-full h-full rounded-[10px] bg-[#2a170c] flex items-center justify-center">
+          <svg class="w-7 h-7" viewBox="0 0 36 36">
+            <rect x="4" y="18" width="5" height="14" rx="1" fill="#94a3b8"/>
+            <polygon points="3,18 6.5,12 10,18" fill="#cbd5e1"/>
+            <rect x="10" y="13" width="5" height="19" rx="1" fill="#f87171"/>
+            <polygon points="9,13 12.5,7 16,13" fill="#fca5a5"/>
+            <rect x="15.5" y="7" width="5" height="25" rx="1" fill="#fbbf24"/>
+            <polygon points="14.5,7 18,1 21.5,7" fill="#fef08a"/>
+            <rect x="21" y="12" width="5" height="20" rx="1" fill="#34d399"/>
+            <polygon points="20,12 23.5,6 27,12" fill="#6ee7b7"/>
+            <rect x="27" y="17" width="5" height="15" rx="1" fill="#60a5fa"/>
+            <polygon points="26,17 29.5,11 33,17" fill="#93c5fd"/>
+          </svg>
+        </div>
+      </div>
+      <div>
+        <div class="flex items-center gap-1.5">
+          <h1 class="font-title font-black text-base sm:text-xl tracking-wider text-amber-300 drop-shadow">5 TOWERS</h1>
+          <span class="hidden md:inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-200 border border-amber-400/40">110 CARTAS • GUILDA P2P</span>
+        </div>
+        <p class="text-[10px] sm:text-xs text-amber-100/75 hidden xs:block">Leilão, Torres & Poderes de Arquiteto</p>
+      </div>
+    </div>
+
+    <!-- Barra de Controles: Moedas, Lojinha/Medalhas, Temas, Som, Regras e Perfil -->
+    <div class="flex items-center gap-1.5 sm:gap-2">
+      <button onclick="openDailyBonus()" title="Moedas (Toque para Bônus Diário)" class="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-amber-950/85 border border-amber-400/50 hover:border-amber-300 text-xs sm:text-sm font-extrabold text-amber-300 shadow">
+        <span>🪙</span>
+        <span id="ui-coins">150</span>
+      </button>
+
+      <button onclick="openShopAndMedals()" title="Lojinha de Versos, Molduras & Medalhas" class="px-2.5 py-1.5 rounded-xl bg-purple-500/25 border border-purple-400/45 hover:bg-purple-500/35 text-xs font-bold text-purple-200 flex items-center gap-1">
+        <span>🏪</span>
+        <span class="hidden sm:inline">Lojinha</span>
+      </button>
+
+      <select id="theme-selector" onchange="changeTheme(this.value)" aria-label="Tema Visual" class="bg-black/45 border border-amber-400/35 rounded-xl px-2 py-1.5 text-xs text-amber-100 focus:outline-none cursor-pointer">
+        <option value="classico">🏰 Clássico</option>
+        <option value="vitral">🔮 Vitral</option>
+        <option value="pergaminho">📜 Imperial</option>
+        <option value="jardim">🌿 Jardim</option>
+      </select>
+
+      <button id="btn-mute" onclick="toggleMute()" title="Som" class="p-2 rounded-xl bg-black/40 border border-white/15 hover:border-amber-400/50 text-sm">
+        🔊
+      </button>
+
+      <button onclick="openModal('modal-rules')" title="Regras Oficiais" class="px-2.5 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 hover:bg-amber-500/30 text-xs font-bold text-amber-200">
+        📖
+      </button>
+
+      <button onclick="openOnboarding()" class="flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-black/45 border border-amber-400/40 hover:border-amber-300 transition">
+        <img id="header-avatar" src="" alt="Perfil" class="w-7 h-7 rounded-full object-cover frame-classic" />
+        <span id="header-name" class="text-xs font-bold max-w-[75px] truncate hidden sm:inline">Arquiteto</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ==========================================================================
+       TELA 1: LOBBY (BRASÃO DO ARQUITETO + REGRAS DA CASA + 3 MODOS DE JOGO)
+       ========================================================================== -->
+  <main id="screen-lobby" class="flex-1 w-full max-w-6xl mx-auto p-3 sm:p-5 flex flex-col justify-center gap-4">
+
+    <!-- FAIXA DE PERSONALIZAÇÃO DA PARTIDA: BRASÃO DO ARQUITETO & REGRAS DA CASA -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      
+      <!-- ESCOLHA DE BRASÃO (PODER 1x POR PARTIDA) -->
+      <div class="board-panel board-gold-frame rounded-3xl p-4 sm:p-5">
+        <div class="flex items-center justify-between mb-2.5">
+          <div>
+            <span class="text-[10px] font-extrabold uppercase tracking-widest text-amber-300">Poder Especial (1x por Partida)</span>
+            <h2 class="font-title text-base sm:text-lg font-black text-amber-100">Seu Brasão de Mestre Construtor</h2>
+          </div>
+          <span class="text-2xl">🛡️</span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2" id="crest-selector">
+          <button type="button" onclick="selectCrest('masonry', this)" class="crest-btn active text-left p-2.5 rounded-2xl border-2 border-amber-400 bg-amber-400/20 transition">
+            <div class="text-base mb-0.5">🧱 <strong class="text-xs text-amber-200">Alvenaria +2</strong></div>
+            <p class="text-[11px] opacity-85 leading-snug">Coloca 1 carta até <strong>+2 maior</strong> que o topo sem demolir.</p>
+          </button>
+
+          <button type="button" onclick="selectCrest('recycle', this)" class="crest-btn text-left p-2.5 rounded-2xl border border-white/15 bg-black/40 hover:border-white/30 transition">
+            <div class="text-base mb-0.5">♻️ <strong class="text-xs text-emerald-200">Reciclagem</strong></div>
+            <p class="text-[11px] opacity-85 leading-snug">Resgata a carta do topo do seu <strong>Entulho</strong> direto para uma torre.</p>
+          </button>
+
+          <button type="button" onclick="selectCrest('lightning', this)" class="crest-btn text-left p-2.5 rounded-2xl border border-white/15 bg-black/40 hover:border-white/30 transition">
+            <div class="text-base mb-0.5">⚡ <strong class="text-xs text-sky-200">Lance Relâmpago</strong></div>
+            <p class="text-[11px] opacity-85 leading-snug">Vence o leilão <strong>empatando</strong> o maior lance atual.</p>
+          </button>
+        </div>
+      </div>
+
+      <!-- REGRAS DA CASA OPCIONAIS (MODIFICADORES DE MESA) -->
+      <div class="board-panel rounded-3xl p-4 sm:p-5">
+        <div class="flex items-center justify-between mb-2.5">
+          <div>
+            <span class="text-[10px] font-extrabold uppercase tracking-widest text-emerald-300">Modificadores da Mesa</span>
+            <h2 class="font-title text-base sm:text-lg font-black text-amber-100">Regras da Casa Opcionais</h2>
+          </div>
+          <span class="text-2xl">⚙️</span>
+        </div>
+
+        <div class="space-y-2">
+          <label class="flex items-center justify-between p-2 rounded-xl bg-black/35 border border-white/10 cursor-pointer hover:border-amber-400/40">
+            <div class="pr-2">
+              <div class="text-xs font-bold text-amber-200">⚡ Modo Turbo (1 Passagem)</div>
+              <div class="text-[11px] opacity-75">Partida rápida de 1 volta no baralho com bônus dobrado para a maior torre.</div>
+            </div>
+            <input type="checkbox" id="rule-turbo" onchange="toggleHouseRule('turbo', this.checked)" class="w-5 h-5 accent-amber-400 rounded cursor-pointer" />
+          </label>
+
+          <label class="flex items-center justify-between p-2 rounded-xl bg-black/35 border border-white/10 cursor-pointer hover:border-amber-400/40">
+            <div class="pr-2">
+              <div class="text-xs font-bold text-rose-200">🌋 Terremoto nos Canteiros</div>
+              <div class="text-[11px] opacity-75">A cada 4 rodadas, quem tiver 3+ no Entulho dispara abalo nas menores torres.</div>
+            </div>
+            <input type="checkbox" id="rule-earthquake" onchange="toggleHouseRule('earthquake', this.checked)" class="w-5 h-5 accent-rose-400 rounded cursor-pointer" />
+          </label>
+
+          <label class="flex items-center justify-between p-2 rounded-xl bg-black/35 border border-white/10 cursor-pointer hover:border-amber-400/40">
+            <div class="pr-2">
+              <div class="text-xs font-bold text-sky-200">🚧 Sabotagem de Leilão (Cone de Obra)</div>
+              <div class="text-[11px] opacity-75">O vencedor do leilão interdita 1 carta restante do mercado para o próximo turno.</div>
+            </div>
+            <input type="checkbox" id="rule-sabotage" onchange="toggleHouseRule('sabotage', this.checked)" class="w-5 h-5 accent-sky-400 rounded cursor-pointer" />
+          </label>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- 3 MODOS DE JOGO -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+      
+      <!-- MODO 1: SOLO CONTRA BOTS -->
+      <div class="board-panel rounded-3xl p-5 flex flex-col justify-between gap-4 border-t-4 border-amber-400">
+        <div>
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-2xl">🤖</span>
+            <span class="text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300">Solo vs IA</span>
+          </div>
+          <h3 class="font-title text-lg font-bold text-amber-200 mb-1">Partida contra Bots</h3>
+          <p class="text-xs opacity-80 mb-3">Enfrente até 3 bots inteligentes e acumule moedas e medalhas.</p>
+          
+          <div class="space-y-2.5">
+            <div>
+              <label class="block text-[11px] uppercase tracking-wider opacity-75 mb-1">Jogadores na Mesa</label>
+              <div class="grid grid-cols-3 gap-1.5">
+                <button type="button" onclick="selectLobbyOpt('soloCount', 2, this)" class="opt-btn active py-2 rounded-xl text-xs font-bold bg-amber-400 text-slate-950">2 Jog.</button>
+                <button type="button" onclick="selectLobbyOpt('soloCount', 3, this)" class="opt-btn py-2 rounded-xl text-xs font-bold bg-black/45 border border-white/15">3 Jog.</button>
+                <button type="button" onclick="selectLobbyOpt('soloCount', 4, this)" class="opt-btn py-2 rounded-xl text-xs font-bold bg-black/45 border border-white/15">4 Jog.</button>
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-[11px] uppercase tracking-wider opacity-75 mb-1">Dificuldade da IA</label>
+              <div class="grid grid-cols-3 gap-1.5">
+                <button type="button" onclick="selectLobbyOpt('difficulty', 'easy', this)" class="opt-btn py-2 rounded-xl text-xs font-bold bg-black/45 border border-white/15">Fácil</button>
+                <button type="button" onclick="selectLobbyOpt('difficulty', 'medium', this)" class="opt-btn active py-2 rounded-xl text-xs font-bold bg-amber-400 text-slate-950">Médio</button>
+                <button type="button" onclick="selectLobbyOpt('difficulty', 'hard', this)" class="opt-btn py-2 rounded-xl text-xs font-bold bg-black/45 border border-white/15">Difícil</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button onclick="startSoloMatch()" class="w-full py-3.5 rounded-2xl font-extrabold text-sm bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 shadow-lg hover:brightness-110 active:scale-95 transition">
+          ▶ Jogar Solo Agora
+        </button>
+      </div>
+
+      <!-- MODO 2: DUPLA OU GRUPO LOCAL (PASSA-E-JOGA COM CORTINA) -->
+      <div class="board-panel rounded-3xl p-5 flex flex-col justify-between gap-4 border-t-4 border-emerald-400">
+        <div>
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-2xl">👥</span>
+            <span class="text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-400/20 text-emerald-300">Passa-e-Joga</span>
+          </div>
+          <h3 class="font-title text-lg font-bold text-emerald-200 mb-1">Dupla ou Grupo Local</h3>
+          <p class="text-xs opacity-80 mb-3">Jogue de 2 a 4 pessoas no mesmo celular com cortina de privacidade entre turnos.</p>
+
+          <div class="space-y-2">
+            <label class="block text-[11px] uppercase tracking-wider opacity-75 mb-1">Quantidade de Jogadores</label>
+            <div class="grid grid-cols-3 gap-1.5">
+              <button type="button" onclick="selectLobbyOpt('localCount', 2, this)" class="opt-btn active py-2 rounded-xl text-xs font-bold bg-emerald-400 text-slate-950">Dupla (2)</button>
+              <button type="button" onclick="selectLobbyOpt('localCount', 3, this)" class="opt-btn py-2 rounded-xl text-xs font-bold bg-black/45 border border-white/15">Trio (3)</button>
+              <button type="button" onclick="selectLobbyOpt('localCount', 4, this)" class="opt-btn py-2 rounded-xl text-xs font-bold bg-black/45 border border-white/15">Grupo (4)</button>
+            </div>
+            <p class="text-[11px] opacity-75 pt-2">
+              🛡️ Cada jogador escolhe seu turno com privacidade e pode enviar stickers na mesa!
+            </p>
+          </div>
+        </div>
+
+        <button onclick="startLocalMatch()" class="w-full py-3.5 rounded-2xl font-extrabold text-sm bg-gradient-to-b from-emerald-300 to-emerald-500 text-slate-950 shadow-lg hover:brightness-110 active:scale-95 transition">
+          🎲 Iniciar Mesa Local
+        </button>
+      </div>
+
+      <!-- MODO 3: MULTIPLAYER ONLINE P2P (CÓDIGO 4 CHARS + LINK + QR CODE) -->
+      <div class="board-panel rounded-3xl p-5 flex flex-col justify-between gap-4 border-t-4 border-sky-400">
+        <div>
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-2xl">🌐</span>
+            <span class="text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-sky-400/20 text-sky-300">P2P WebRTC</span>
+          </div>
+          <h3 class="font-title text-lg font-bold text-sky-200 mb-1">Sala Online (4 Letras)</h3>
+          <p class="text-xs opacity-80 mb-3">Crie uma sala direta no GitHub Pages com código curto, link direto e QR Code.</p>
+
+          <div class="space-y-2.5">
+            <button onclick="createP2PRoom()" class="w-full py-2.5 rounded-xl font-bold text-xs bg-sky-400/20 border border-sky-400/50 text-sky-200 hover:bg-sky-400/30 transition">
+              ✨ Criar Sala & Gerar QR Code
+            </button>
+
+            <div class="flex gap-1.5">
+              <input id="join-room-input" type="text" maxlength="4" placeholder="CÓD (EX: T7K9)" class="w-full uppercase font-mono text-center font-bold tracking-widest text-sm px-3 py-2.5 rounded-xl bg-black/50 border border-white/20 focus:border-sky-400 focus:outline-none" />
+              <button onclick="joinP2PRoom()" class="px-4 py-2.5 rounded-xl font-bold text-xs bg-sky-400 text-slate-950 hover:brightness-110 shrink-0">
+                Entrar
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- SALA DE ESPERA P2P COM QR CODE E LINK DIRETO -->
+        <div id="p2p-lobby-box" class="hidden rounded-2xl bg-black/55 p-3 border border-sky-400/45 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <div class="text-[10px] opacity-75">CÓDIGO DA SALA:</div>
+              <div id="p2p-room-code" class="font-mono font-black text-lg tracking-widest text-sky-300">----</div>
+            </div>
+            <div class="flex gap-1.5">
+              <button onclick="copyRoomCode()" class="px-2.5 py-1.5 rounded-lg bg-sky-400/25 text-[11px] font-bold text-sky-200 hover:bg-sky-400/35">Copiar Cód.</button>
+              <button onclick="copyRoomLink()" class="px-2.5 py-1.5 rounded-lg bg-emerald-400/25 text-[11px] font-bold text-emerald-200 hover:bg-emerald-400/35">🔗 Link</button>
+            </div>
+          </div>
+
+          <!-- Link de convite (o QR falso foi removido: gerava um padrão
+               pseudo-aleatório que nenhuma câmera lia como QR Code) -->
+          <div class="flex items-center gap-3 bg-white/95 text-slate-900 p-2 rounded-xl">
+            <div class="text-[11px] leading-tight min-w-0">
+              <strong class="block text-slate-950">Link da sala</strong>
+              <span id="p2p-invite-link" class="break-all text-sky-700 font-mono"></span>
+            </div>
+          </div>
+
+          <div id="p2p-players-list" class="text-xs space-y-1 max-h-20 overflow-y-auto"></div>
+
+          <button id="btn-start-p2p" onclick="hostStartP2PMatch()" class="hidden w-full py-2.5 rounded-xl font-extrabold text-xs bg-gradient-to-r from-sky-400 to-blue-500 text-slate-950 shadow">
+            🚀 Iniciar Partida Online
+          </button>
+
+          <button id="btn-ready-p2p" onclick="toggleP2PReady()" class="hidden w-full py-2.5 rounded-xl font-extrabold text-xs bg-emerald-400 text-slate-950 shadow">
+            ✓ Estou Pronto
+          </button>
+        </div>
+      </div>
+
+    </div>
+  </main>
+
+  <!-- ==========================================================================
+       TELA 2: MESA DE JOGO
+       ========================================================================== -->
+  <main id="screen-game" class="hidden flex-1 w-full max-w-7xl mx-auto p-2 sm:p-4 flex flex-col gap-2.5 pb-20">
+    
+    <!-- BARRA SUPERIOR DE JOGADORES, BARALHO, PODER DE BRASÃO E DICA -->
+    <section class="board-panel rounded-2xl p-2 sm:p-3 flex flex-col lg:flex-row items-center justify-between gap-2">
+      <div id="players-bar" class="flex flex-wrap items-center justify-center lg:justify-start gap-1.5 sm:gap-2 w-full lg:w-auto"></div>
+
+      <div class="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 shrink-0">
+        <!-- Contador do Baralho & Rodada -->
+        <div class="px-2.5 py-1.5 rounded-xl bg-black/45 border border-amber-400/25 text-xs flex items-center gap-2">
+          <span title="Cartas no baralho">🃏 <strong id="ui-deck-count" class="text-amber-300">105</strong>/110</span>
+          <span class="opacity-40">|</span>
+          <span title="Passagens do baralho">🔄 <strong id="ui-pass-count" class="text-sky-300">1/2</strong></span>
+          <span class="opacity-40">|</span>
+          <span title="Rodada atual">⏱️ R<strong id="ui-round-num" class="text-emerald-300">1</strong></span>
+        </div>
+
+        <!-- Botão do Poder Especial do Brasão (1x por partida) -->
+        <button id="btn-crest-power" onclick="activateCrestPower()" class="px-3 py-1.5 rounded-xl bg-gradient-to-b from-purple-400 to-indigo-600 text-white font-extrabold text-xs shadow hover:brightness-110 active:scale-95 transition flex items-center gap-1">
+          <span id="crest-btn-icon">🧱</span>
+          <span id="crest-btn-label">Alvenaria +2 (1x)</span>
+        </button>
+
+        <!-- Dica do Mestre Arquiteto -->
+        <button onclick="useArchitectHint()" class="px-3 py-1.5 rounded-xl bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 font-extrabold text-xs shadow hover:brightness-110 active:scale-95 transition flex items-center gap-1">
+          <span>💡 Dica</span>
+          <span class="text-[10px] bg-black/20 px-1.5 py-0.5 rounded-full">15🪙</span>
+        </button>
+
+        <button id="btn-resync" onclick="resyncP2P()" title="Pedir o estado atual ao anfitrião (sala online)" class="hidden px-2.5 py-1.5 rounded-xl bg-sky-500/25 border border-sky-400/40 text-sky-200 text-xs font-bold hover:bg-sky-500/40">
+          ⟳ Ressinc.
+        </button>
+
+        <button onclick="exitToLobby()" class="px-2.5 py-1.5 rounded-xl bg-rose-500/25 border border-rose-400/40 text-rose-200 text-xs font-bold hover:bg-rose-500/40">
+          Sair
+        </button>
+      </div>
+    </section>
+
+    <!-- BALÃO DE DICA DO MESTRE ARQUITETO -->
+    <div id="hint-banner" class="hidden board-panel board-gold-frame rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 bg-amber-950/85">
+      <div class="flex items-center gap-2.5 text-xs sm:text-sm">
+        <span class="text-xl">🧙‍♂️</span>
+        <p id="hint-text" class="text-amber-100 font-medium"></p>
+      </div>
+      <button onclick="document.getElementById('hint-banner').classList.add('hidden')" class="text-xs opacity-75 hover:opacity-100 px-2 py-1">✕</button>
+    </div>
+
+    <!-- MERCADO CENTRAL DE 5 CARTAS + CONTROLES DE LEILÃO / SABOTAGEM -->
+    <section class="board-panel rounded-3xl p-3 sm:p-4 border-2 border-amber-400/35">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+        <div>
+          <div class="flex items-center flex-wrap gap-2 mb-1">
+            <span id="phase-badge" class="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-extrabold uppercase tracking-wider bg-amber-400 text-slate-950">
+              Leilão do Mercado
+            </span>
+            <span id="first-player-indicator" class="text-[11px] text-amber-200/85 font-semibold"></span>
+            <span id="active-house-badges" class="flex items-center gap-1"></span>
+          </div>
+          <h2 id="turn-instruction" class="text-sm sm:text-base font-bold text-amber-50">
+            Preparando o mercado de 5 cartas...
+          </h2>
+        </div>
+
+        <div id="action-controls" class="flex flex-wrap items-center gap-1.5"></div>
+      </div>
+
+      <!-- AS 5 CARTAS DO MERCADO -->
+      <div id="market-cards" class="grid grid-cols-5 gap-2 sm:gap-4 max-w-3xl mx-auto"></div>
+    </section>
+
+    <!-- AS 5 TORRES EMPILHADAS VERTICALMENTE -->
+    <section class="board-panel rounded-3xl p-3 sm:p-4 flex-1 flex flex-col justify-between">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+        <div class="flex items-center gap-2.5">
+          <img id="viewed-player-avatar" src="" alt="" class="w-9 h-9 rounded-full object-cover shadow frame-classic" />
+          <div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <h3 class="font-title font-bold text-sm sm:text-base text-amber-200">
+                Torres de <span id="viewed-player-name">Você</span>
+              </h3>
+              <span id="viewed-player-score" class="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-emerald-500/25 text-emerald-200 border border-emerald-400/40">
+                0 pts
+              </span>
+              <button id="btn-back-my-towers" onclick="inspectPlayerTowers(-1)" class="hidden px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-400 text-slate-950">
+                ↩ Voltar às Minhas Torres
+              </button>
+            </div>
+            <p class="text-[11px] text-amber-100/75">
+              Ordem decrescente (15 → 0). Toque no <strong>topo</strong> da sua torre para <strong>demolir</strong> (-1 pt no Entulho).
+            </p>
+          </div>
+        </div>
+
+        <!-- Pilha de Entulho / Penalidade -->
+        <div class="flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-rose-950/60 border border-rose-400/40 text-xs">
+          <span>🧱 Entulho:</span>
+          <strong id="viewed-rubble-count" class="text-rose-200">0 cartas (0 pts)</strong>
+        </div>
+      </div>
+
+      <div id="player-towers-grid" class="grid grid-cols-5 gap-1.5 sm:gap-3 items-end pt-2"></div>
+    </section>
+
+  </main>
+
+  <!-- ==========================================================================
+       BANDEJA DE 8 STICKERS ANIMADOS DE PROVOCAÇÃO & REAÇÃO
+       ========================================================================== -->
+  <div id="sticker-dock" class="hidden fixed bottom-2.5 left-1/2 -translate-x-1/2 z-40 w-11/12 max-w-2xl">
+    <div class="board-panel rounded-full px-3 py-1.5 flex items-center justify-between gap-1 border-2 border-amber-400/45 shadow-2xl overflow-x-auto">
+      <button onclick="sendSticker('🏛️', 'Obra-Prima!')" class="shrink-0 px-2.5 py-1 rounded-full hover:bg-white/15 active:scale-90 transition flex items-center gap-1 text-xs font-bold">
+        <span class="text-lg">🏛️</span><span class="hidden sm:inline">Obra-Prima!</span>
+      </button>
+      <button onclick="sendSticker('💥', 'Vai Demolir?')" class="shrink-0 px-2.5 py-1 rounded-full hover:bg-white/15 active:scale-90 transition flex items-center gap-1 text-xs font-bold">
+        <span class="text-lg">💥</span><span class="hidden sm:inline">Vai Demolir?</span>
+      </button>
+      <button onclick="sendSticker('🎭', 'Blefe!')" class="shrink-0 px-2.5 py-1 rounded-full hover:bg-white/15 active:scale-90 transition flex items-center gap-1 text-xs font-bold">
+        <span class="text-lg">🎭</span><span class="hidden sm:inline">Blefe!</span>
+      </button>
+      <button onclick="sendSticker('🌋', 'Terremoto!')" class="shrink-0 px-2.5 py-1 rounded-full hover:bg-white/15 active:scale-90 transition flex items-center gap-1 text-xs font-bold">
+        <span class="text-lg">🌋</span><span class="hidden sm:inline">Terremoto!</span>
+      </button>
+      <button onclick="sendSticker('🧠', 'Gênio!')" class="shrink-0 px-2.5 py-1 rounded-full hover:bg-white/15 active:scale-90 transition flex items-center gap-1 text-xs font-bold">
+        <span class="text-lg">🧠</span><span class="hidden sm:inline">Gênio!</span>
+      </button>
+      <button onclick="sendSticker('😅', 'Ops...')" class="shrink-0 px-2.5 py-1 rounded-full hover:bg-white/15 active:scale-90 transition flex items-center gap-1 text-xs font-bold">
+        <span class="text-lg">😅</span><span class="hidden sm:inline">Ops...</span>
+      </button>
+      <button onclick="sendSticker('🔨', 'Meu Leilão!')" class="shrink-0 px-2.5 py-1 rounded-full hover:bg-white/15 active:scale-90 transition flex items-center gap-1 text-xs font-bold">
+        <span class="text-lg">🔨</span><span class="hidden sm:inline">Meu Leilão!</span>
+      </button>
+      <button onclick="sendSticker('😈', 'Toma Essa!')" class="shrink-0 px-2.5 py-1 rounded-full hover:bg-white/15 active:scale-90 transition flex items-center gap-1 text-xs font-bold">
+        <span class="text-lg">😈</span><span class="hidden sm:inline">Toma Essa!</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL 1: ONBOARDING LOCAL (CÂMERA, GALERIA OU 12 AVATARES SVG)
+       ========================================================================== -->
+  <div id="modal-onboarding" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-3 overflow-y-auto">
+    <div class="board-panel board-gold-frame rounded-3xl w-full max-w-lg p-5 sm:p-6 space-y-4 my-auto">
+      <div class="text-center">
+        <span class="text-xs font-extrabold uppercase tracking-widest text-amber-300">Identidade Local • Sem Cadastro</span>
+        <h2 class="font-title text-xl sm:text-2xl font-black mt-1 text-amber-100">Perfil do Arquiteto</h2>
+        <p class="text-xs opacity-80 mt-1">Tire uma foto na câmera, envie da galeria ou escolha um personagem.</p>
+      </div>
+
+      <div class="flex flex-col items-center gap-3">
+        <div class="relative w-24 h-24 rounded-full overflow-hidden border-4 border-amber-400 shadow-xl bg-slate-900 flex items-center justify-center">
+          <img id="onboarding-preview" src="" alt="Preview" class="w-full h-full object-cover" />
+          <video id="camera-stream" autoplay playsinline class="hidden w-full h-full object-cover"></video>
+        </div>
+
+        <div class="flex flex-wrap justify-center gap-2">
+          <button type="button" onclick="startCamera()" class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-amber-400 text-slate-950 hover:brightness-110 flex items-center gap-1.5">
+            <span>📷</span> Câmera
+          </button>
+          <button type="button" id="btn-snap-camera" onclick="capturePhoto()" class="hidden px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-emerald-400 text-slate-950 animate-pulse">
+            📸 Capturar Foto!
+          </button>
+          <label class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-white/15 hover:bg-white/25 border border-white/25 cursor-pointer flex items-center gap-1.5">
+            <span>🖼️</span> Galeria
+            <input type="file" accept="image/*" onchange="handleGalleryUpload(event)" class="hidden" />
+          </label>
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-[11px] uppercase tracking-wider opacity-75 mb-1.5 text-center">Ou selecione um dos 12 Mestres:</label>
+        <div id="svg-avatars-grid" class="grid grid-cols-6 gap-2"></div>
+      </div>
+
+      <div>
+        <label class="block text-[11px] uppercase tracking-wider opacity-75 mb-1">Nome na Mesa</label>
+        <input id="onboarding-name" type="text" maxlength="18" value="Mestre das Torres" class="w-full px-3.5 py-2.5 rounded-xl bg-black/50 border border-amber-400/40 focus:border-amber-300 focus:outline-none text-sm font-bold text-center text-amber-100" />
+      </div>
+
+      <button onclick="saveProfile()" class="w-full py-3.5 rounded-2xl font-extrabold text-sm bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 shadow-lg hover:brightness-110 transition">
+        ✓ Entrar no Tabuleiro
+      </button>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL 2: LOJINHA DO ARQUITETO (VERSOS DE CARTAS & MOLDURAS) + MEDALHAS
+       ========================================================================== -->
+  <div id="modal-shop" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 overflow-y-auto">
+    <div class="board-panel board-gold-frame rounded-3xl max-w-2xl w-full p-5 sm:p-6 space-y-4 my-auto max-h-[90dvh] overflow-y-auto">
+      <div class="flex items-center justify-between border-b border-amber-400/25 pb-3">
+        <div>
+          <h2 class="font-title text-lg sm:text-xl font-black text-amber-300">🏪 Lojinha do Arquiteto & Medalhas</h2>
+          <p class="text-xs opacity-80">Saldo atual: <strong id="shop-coins-balance" class="text-amber-300">150 🪙</strong></p>
+        </div>
+        <button onclick="closeModal('modal-shop')" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold">✕ Fechar</button>
+      </div>
+
+      <!-- Versos de Cartas -->
+      <div>
+        <h3 class="text-xs font-extrabold uppercase tracking-wider text-amber-200 mb-2">🃏 Versos de Cartas do Baralho</h3>
+        <div id="shop-cardbacks-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5"></div>
+      </div>
+
+      <!-- Molduras de Avatar -->
+      <div>
+        <h3 class="text-xs font-extrabold uppercase tracking-wider text-purple-200 mb-2">🖼️ Molduras Animadas de Avatar</h3>
+        <div id="shop-frames-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5"></div>
+      </div>
+
+      <!-- Medalhas & Conquistas Locais -->
+      <div>
+        <h3 class="text-xs font-extrabold uppercase tracking-wider text-emerald-200 mb-2">🏅 Medalhas da Guilda (Conquistas)</h3>
+        <div id="shop-medals-grid" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL 3: CORTINA DE PRIVACIDADE (PASSA-E-JOGA LOCAL)
+       ========================================================================== -->
+  <div id="modal-pass-device" class="hidden fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-xl flex items-center justify-center p-4">
+    <div class="board-panel board-gold-frame rounded-3xl max-w-md w-full p-6 text-center space-y-4">
+      <div class="text-5xl">🛡️</div>
+      <span class="text-[11px] font-extrabold uppercase tracking-widest text-emerald-300">Cortina de Privacidade</span>
+      <h2 class="font-title text-xl font-bold text-amber-200">Passe o Aparelho</h2>
+      <p class="text-sm opacity-90">
+        Vez de <strong id="pass-target-name" class="text-amber-300 text-lg">Jogador 2</strong> agir!
+      </p>
+      <button onclick="confirmPassDevice()" class="w-full py-3.5 rounded-2xl font-extrabold text-sm bg-emerald-400 text-slate-950 shadow-lg">
+        👁️ Revelar Mesa & Jogar
+      </button>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL 4: EVENTO TERREMOTO NOS CANTEIROS (REGRA DA CASA)
+       ========================================================================== -->
+  <div id="modal-earthquake" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="board-panel border-2 border-rose-500 rounded-3xl max-w-md w-full p-6 text-center space-y-4">
+      <div class="text-5xl animate-bounce">🌋</div>
+      <h2 class="font-title text-xl font-black text-rose-300">Terremoto nos Canteiros!</h2>
+      <p id="earthquake-desc" class="text-xs sm:text-sm opacity-90 leading-relaxed"></p>
+      <div class="flex flex-col sm:flex-row gap-2.5">
+        <button onclick="resolveEarthquake(true)" class="flex-1 py-3 rounded-2xl font-extrabold text-xs bg-amber-400 text-slate-950 shadow">
+          🛡️ Proteger Obra (-10 🪙)
+        </button>
+        <button onclick="resolveEarthquake(false)" class="flex-1 py-3 rounded-2xl font-bold text-xs bg-rose-600 text-white">
+          💥 Aceitar Abalo
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL 5: FIM DE JOGO & PLACAR TRIANGULAR OFICIAL
+       ========================================================================== -->
+  <div id="modal-gameover" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 overflow-y-auto">
+    <div class="board-panel board-gold-frame rounded-3xl max-w-xl w-full p-5 sm:p-6 space-y-4 my-auto">
+      <div class="text-center">
+        <div class="text-4xl mb-1">🏆</div>
+        <h2 class="font-title text-2xl font-black text-amber-300">Fim da Partida!</h2>
+        <p id="winner-announcement" class="text-sm opacity-90 mt-1"></p>
+      </div>
+
+      <div id="final-scoreboard" class="space-y-2.5"></div>
+
+      <div class="flex gap-2.5 pt-2">
+        <button onclick="closeGameOverToLobby()" class="flex-1 py-3 rounded-2xl font-bold text-sm bg-white/15 hover:bg-white/25">
+          Voltar ao Lobby
+        </button>
+        <button onclick="rematchGame()" class="flex-1 py-3 rounded-2xl font-extrabold text-sm bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 shadow-lg">
+          Jogar Novamente
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL 6: REGRAS OFICIAIS & TRIANGULARES
+       ========================================================================== -->
+  <div id="modal-rules" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-3 overflow-y-auto">
+    <div class="board-panel rounded-3xl max-w-2xl w-full p-5 sm:p-6 space-y-4 my-auto max-h-[90dvh] overflow-y-auto border-2 border-amber-400/50">
+      <div class="flex items-center justify-between border-b border-amber-400/25 pb-3">
+        <h2 class="font-title text-lg sm:text-xl font-black text-amber-300">📜 Regras Oficiais • 5 Towers</h2>
+        <button onclick="closeModal('modal-rules')" class="px-3 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold">✕ Fechar</button>
+      </div>
+
+      <div class="space-y-3 text-xs sm:text-sm leading-relaxed text-amber-50/90">
+        <div class="p-3 rounded-2xl bg-black/40 border border-amber-400/20">
+          <h3 class="font-bold text-amber-300 mb-1">1. Baralho Oficial (110 Cartas) & Mercado</h3>
+          <p>São 5 cores de torre com 22 cartas cada: <strong>2 cópias de 0 a 5</strong> e <strong>1 cópia de 6 a 15</strong>. A cada rodada revelam-se 5 cartas. Os jogadores dão lances de 1 a 5 (ou passam) para pegar exatamente essa quantidade de cartas.</p>
+        </div>
+
+        <div class="p-3 rounded-2xl bg-black/40 border border-amber-400/20">
+          <h3 class="font-bold text-sky-300 mb-1">2. Empilhamento & Cartas Especiais (0, 8 e 9)</h3>
+          <ul class="list-disc pl-5 space-y-1">
+            <li><strong>Ordem Decrescente:</strong> Cada carta deve ser menor que o topo da torre da sua cor.</li>
+            <li><strong>0 (Telhado/Cúpula):</strong> Fecha a torre permanentemente e <strong>DOBRA a pontuação total</strong> dela!</li>
+            <li><strong>9 (Relíquia Coringa):</strong> Pode ser colocado sobre qualquer número aberto e qualquer número (0–15) pode ir sobre ele.</li>
+            <li><strong>8 (Salto +1):</strong> Pode subir sobre um <strong>7</strong> (`7 → 8`), além de seguir a ordem decrescente normal.</li>
+            <li><strong>Demolição Voluntária:</strong> Antes de construir, você pode demolir o topo de uma torre sua (enviando para o Entulho, -1 pt).</li>
+          </ul>
+        </div>
+
+        <div class="p-3 rounded-2xl bg-black/40 border border-amber-400/20">
+          <h3 class="font-bold text-emerald-300 mb-1">3. Pontuação Triangular Oficial</h3>
+          <p>Cada torre pontua de forma triangular pela altura: <strong>1 andar = 1 pt, 2 = 3 pts, 3 = 6 pts, 4 = 10 pts, 5 = 15 pts, 6 = 21 pts, 7 = 28 pts, 8 = 36 pts...</strong> Além disso, quem tiver a <strong>maior torre de cada cor</strong> ganha <strong>+1 pt por carta</strong> dela (dobrado no Modo Turbo), e torres fechadas com <strong>0</strong> dobram tudo! Cada carta no Entulho desconta <strong>-1 pt</strong>.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       ENGINE DO JOGO
+       ========================================================================== -->
+  <script>
+    /* --------------------------------------------------------------------------
+       1. CONSTANTES DE NAIPES, LOJINHA E MEDALHAS
+       -------------------------------------------------------------------------- */
+    const SUITS = [
+      { id: 0, name: 'Castelo de Pedra', short: 'Castelo', primary: '#64748b', secondary: '#cbd5e1', dark: '#1e293b', bgGrad: 'from-slate-500 via-slate-700 to-slate-900', border: 'border-slate-300', badgeBg: 'bg-slate-200 text-slate-900', text: 'text-slate-200', icon: '🏰' },
+      { id: 1, name: 'Pagode Oriental', short: 'Pagode', primary: '#e11d48', secondary: '#fda4af', dark: '#4c0519', bgGrad: 'from-rose-500 via-red-700 to-rose-950', border: 'border-rose-300', badgeBg: 'bg-rose-200 text-rose-950', text: 'text-rose-200', icon: '⛩️' },
+      { id: 2, name: 'Torre de Cristal', short: 'Cristal', primary: '#0284c7', secondary: '#7dd3fc', dark: '#082f49', bgGrad: 'from-sky-400 via-blue-700 to-indigo-950', border: 'border-sky-300', badgeBg: 'bg-sky-200 text-sky-950', text: 'text-sky-200', icon: '💎' },
+      { id: 3, name: 'Jardim Suspenso', short: 'Jardim', primary: '#059669', secondary: '#6ee7b7', dark: '#022c22', bgGrad: 'from-emerald-400 via-emerald-700 to-teal-950', border: 'border-emerald-300', badgeBg: 'bg-emerald-200 text-emerald-950', text: 'text-emerald-200', icon: '🌿' },
+      { id: 4, name: 'Fortaleza Dourada', short: 'Fortaleza', primary: '#d97706', secondary: '#fde047', dark: '#451a03', bgGrad: 'from-amber-400 via-orange-600 to-amber-950', border: 'border-amber-300', badgeBg: 'bg-amber-200 text-amber-950', text: 'text-amber-200', icon: '🕌' }
+    ];
+
+    const SHOP_CARDBACKS = [
+      { id: 'classic', name: 'Clássico Real', price: 0, icon: '🏰', style: 'border-amber-300' },
+      { id: 'imperial', name: 'Ouro Imperial', price: 80, icon: '👑', style: 'ring-2 ring-yellow-300 shadow-amber-400/40' },
+      { id: 'parchment', name: 'Pergaminho', price: 120, icon: '📜', style: 'ring-2 ring-orange-300 sepia-[0.25]' },
+      { id: 'neon', name: 'Neon Arcano', price: 180, icon: '⚡', style: 'ring-2 ring-cyan-300 shadow-cyan-400/50' }
+    ];
+
+    const SHOP_FRAMES = [
+      { id: 'frame-classic', name: 'Aro Dourado', price: 0, icon: '⭕' },
+      { id: 'frame-imperial', name: 'Coroa Solar', price: 90, icon: '🌟' },
+      { id: 'frame-arcane', name: 'Aura Mística', price: 140, icon: '🔮' },
+      { id: 'frame-emerald', name: 'Louros Verdes', price: 110, icon: '🌿' }
+    ];
+
+    const MEDALS_DEF = [
+      { id: 'impeccable', name: 'Arquiteto Impecável', desc: 'Vencer uma partida com 0 cartas no Entulho.', icon: '✨' },
+      { id: 'cupola_king', name: 'Rei das Cúpulas', desc: 'Fechar 3 ou mais torres com 0 na mesma partida.', icon: '👑' },
+      { id: 'perfect_bluff', name: 'Blefe Perfeito', desc: 'Vencer um leilão de 5 cartas de uma vez.', icon: '🎭' }
+    ];
+
+    /* --------------------------------------------------------------------------
+       2. WEB AUDIO API (EFEITOS SONOROS SINTETIZADOS)
+       -------------------------------------------------------------------------- */
+    let audioCtx = null;
+    let isMuted = false;
+
+    function playSound(type) {
+      if (isMuted) return;
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        const now = audioCtx.currentTime;
+
+        if (type === 'card') {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(380, now);
+          osc.frequency.exponentialRampToValueAtTime(620, now + 0.08);
+          gain.gain.setValueAtTime(0.14, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+          osc.start(now);
+          osc.stop(now + 0.09);
+        } else if (type === 'bid') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(440, now);
+          osc.frequency.setValueAtTime(587.33, now + 0.07);
+          gain.gain.setValueAtTime(0.15, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+          osc.start(now);
+          osc.stop(now + 0.18);
+        } else if (type === 'build') {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(300, now);
+          osc.frequency.setValueAtTime(440, now + 0.06);
+          osc.frequency.setValueAtTime(600, now + 0.12);
+          gain.gain.setValueAtTime(0.18, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+          osc.start(now);
+          osc.stop(now + 0.24);
+        } else if (type === 'demolish') {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(160, now);
+          osc.frequency.exponentialRampToValueAtTime(48, now + 0.25);
+          gain.gain.setValueAtTime(0.18, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+          osc.start(now);
+          osc.stop(now + 0.26);
+        } else if (type === 'sticker') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(640, now);
+          osc.frequency.exponentialRampToValueAtTime(940, now + 0.14);
+          gain.gain.setValueAtTime(0.15, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+          osc.start(now);
+          osc.stop(now + 0.16);
+        } else if (type === 'win') {
+          [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
+            const o = audioCtx.createOscillator();
+            const g = audioCtx.createGain();
+            o.type = 'triangle';
+            o.connect(g);
+            g.connect(audioCtx.destination);
+            o.frequency.setValueAtTime(freq, now + idx * 0.1);
+            g.gain.setValueAtTime(0.16, now + idx * 0.1);
+            g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.1 + 0.35);
+            o.start(now + idx * 0.1);
+            o.stop(now + idx * 0.1 + 0.35);
+          });
+        }
+      } catch (e) {}
+    }
+
+    function toggleMute() {
+      isMuted = !isMuted;
+      document.getElementById('btn-mute').textContent = isMuted ? '🔇' : '🔊';
+      showToast(isMuted ? 'Som desativado' : 'Som ativado');
+    }
+
+    /* --------------------------------------------------------------------------
+       3. PERFIL LOCAL, 12 AVATARES SVG, LOJINHA & MEDALHAS
+       -------------------------------------------------------------------------- */
+    const AVATAR_PRESETS = [
+      { name: 'Rei Construtor', bg: '#d97706', emoji: '👑' },
+      { name: 'Mestra de Obras', bg: '#e11d48', emoji: '👸' },
+      { name: 'Alquimista', bg: '#059669', emoji: '⚗️' },
+      { name: 'Engenheiro', bg: '#0284c7', emoji: '📐' },
+      { name: 'Oráculo 9', bg: '#7c3aed', emoji: '🔮' },
+      { name: 'Ferreiro', bg: '#dc2626', emoji: '⚒️' },
+      { name: 'Guardiã', bg: '#0d9488', emoji: '🛡️' },
+      { name: 'Astrônomo', bg: '#4f46e5', emoji: '🔭' },
+      { name: 'Mestre Cúpula', bg: '#ca8a04', emoji: '🏰' },
+      { name: 'Sábia', bg: '#15803d', emoji: '🦉' },
+      { name: 'Autômato', bg: '#0891b2', emoji: '🤖' },
+      { name: 'Fênix', bg: '#ea580c', emoji: '🦅' }
+    ];
+
+    function makeAvatarSvgUrl(bg, emoji) {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+        <defs><radialGradient id="g" cx="35%" cy="30%" r="70%"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.35"/><stop offset="100%" stop-color="${bg}"/></radialGradient></defs>
+        <rect width="128" height="128" rx="64" fill="${bg}"/>
+        <rect width="128" height="128" rx="64" fill="url(#g)"/>
+        <circle cx="64" cy="64" r="58" fill="none" stroke="#fde047" stroke-opacity="0.65" stroke-width="3"/>
+        <text x="64" y="78" font-size="56" text-anchor="middle">${emoji}</text>
+      </svg>`;
+      return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+    }
+
+    let userProfile = {
+      name: 'Mestre das Torres',
+      avatar: makeAvatarSvgUrl('#d97706', '👑'),
+      coins: 150,
+      theme: 'classico',
+      lastBonusDate: '',
+      unlockedCardbacks: ['classic'],
+      equippedCardback: 'classic',
+      unlockedFrames: ['frame-classic'],
+      equippedFrame: 'frame-classic',
+      unlockedMedals: []
+    };
+
+    let cameraStream = null;
+
+    function loadProfile() {
+      const raw = localStorage.getItem('5towers_guild_profile_v1');
+      if (raw) {
+        try {
+          userProfile = { ...userProfile, ...JSON.parse(raw) };
+          syncProfileUI();
+          changeTheme(userProfile.theme, false);
+          return true;
+        } catch (e) {}
+      }
+      syncProfileUI();
+      return false;
+    }
+
+    function saveProfileStorage() {
+      localStorage.setItem('5towers_guild_profile_v1', JSON.stringify(userProfile));
+      syncProfileUI();
+    }
+
+    function syncProfileUI() {
+      const hAv = document.getElementById('header-avatar');
+      hAv.src = userProfile.avatar;
+      hAv.className = `w-7 h-7 rounded-full object-cover ${userProfile.equippedFrame}`;
+      document.getElementById('header-name').textContent = userProfile.name;
+      document.getElementById('ui-coins').textContent = userProfile.coins;
+      document.getElementById('theme-selector').value = userProfile.theme;
+    }
+
+    function unlockMedal(medalId) {
+      if (!userProfile.unlockedMedals.includes(medalId)) {
+        userProfile.unlockedMedals.push(medalId);
+        saveProfileStorage();
+        const m = MEDALS_DEF.find(x => x.id === medalId);
+        if (m) showToast(`🏅 Conquista Desbloqueada: ${m.name}!`);
+      }
+    }
+
+    function openOnboarding() {
+      const grid = document.getElementById('svg-avatars-grid');
+      grid.innerHTML = '';
+      AVATAR_PRESETS.forEach((av) => {
+        const url = makeAvatarSvgUrl(av.bg, av.emoji);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'p-1 rounded-full border-2 border-transparent hover:border-amber-400 transition bg-black/35';
+        btn.innerHTML = `<img src="${url}" alt="${av.name}" class="w-10 h-10 rounded-full mx-auto"/>`;
+        btn.onclick = () => {
+          stopCamera();
+          document.getElementById('onboarding-preview').src = url;
+          document.getElementById('onboarding-name').value = av.name;
+        };
+        grid.appendChild(btn);
+      });
+
+      document.getElementById('onboarding-preview').src = userProfile.avatar;
+      document.getElementById('onboarding-name').value = userProfile.name;
+      document.getElementById('modal-onboarding').classList.remove('hidden');
+    }
+
+    async function startCamera() {
+      try {
+        cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 256, height: 256 } });
+        const video = document.getElementById('camera-stream');
+        video.srcObject = cameraStream;
+        video.classList.remove('hidden');
+        document.getElementById('onboarding-preview').classList.add('hidden');
+        document.getElementById('btn-snap-camera').classList.remove('hidden');
+      } catch (e) {
+        showToast('Câmera indisponível neste navegador. Use a galeria ou escolha um avatar!', 'error');
+      }
+    }
+
+    function capturePhoto() {
+      const video = document.getElementById('camera-stream');
+      const canvas = document.createElement('canvas');
+      canvas.width = 160;
+      canvas.height = 160;
+      canvas.getContext('2d').drawImage(video, 0, 0, 160, 160);
+      document.getElementById('onboarding-preview').src = canvas.toDataURL('image/jpeg', 0.85);
+      stopCamera();
+      playSound('card');
+    }
+
+    function stopCamera() {
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(t => t.stop());
+        cameraStream = null;
+      }
+      document.getElementById('camera-stream').classList.add('hidden');
+      document.getElementById('onboarding-preview').classList.remove('hidden');
+      document.getElementById('btn-snap-camera').classList.add('hidden');
+    }
+
+    function handleGalleryUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 160;
+          canvas.height = 160;
+          const ctx = canvas.getContext('2d');
+          const s = Math.min(img.width, img.height);
+          ctx.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, 160, 160);
+          document.getElementById('onboarding-preview').src = canvas.toDataURL('image/jpeg', 0.85);
+          stopCamera();
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function saveProfile() {
+      stopCamera();
+      const val = document.getElementById('onboarding-name').value.trim();
+      userProfile.name = val || 'Mestre das Torres';
+      userProfile.avatar = document.getElementById('onboarding-preview').src;
+      saveProfileStorage();
+      document.getElementById('modal-onboarding').classList.add('hidden');
+      playSound('build');
+      showToast(`Bem-vindo(a), ${userProfile.name}!`);
+    }
+
+    function openDailyBonus() {
+      const today = new Date().toISOString().slice(0, 10);
+      if (userProfile.lastBonusDate !== today) {
+        userProfile.coins += 50;
+        userProfile.lastBonusDate = today;
+        saveProfileStorage();
+        playSound('win');
+        showToast('🎁 Bônus Diário: +50 Moedas!');
+      } else {
+        showToast('🪙 Ganhe moedas vencendo partidas e fechando torres com Telhado 0!');
+      }
+    }
+
+    function changeTheme(themeName, notify = true) {
+      document.body.setAttribute('data-theme', themeName);
+      userProfile.theme = themeName;
+      saveProfileStorage();
+      if (notify) showToast(`Tema visual: ${themeName.toUpperCase()}`);
+    }
+
+    /* --------------------------------------------------------------------------
+       LOJINHA & MEDALHAS
+       -------------------------------------------------------------------------- */
+    function openShopAndMedals() {
+      renderShopContent();
+      openModal('modal-shop');
+    }
+
+    function renderShopContent() {
+      document.getElementById('shop-coins-balance').textContent = `${userProfile.coins} 🪙`;
+
+      document.getElementById('shop-cardbacks-grid').innerHTML = SHOP_CARDBACKS.map(item => {
+        const owned = userProfile.unlockedCardbacks.includes(item.id);
+        const equipped = userProfile.equippedCardback === item.id;
+        return `
+          <div class="p-3 rounded-2xl bg-black/45 border ${equipped ? 'border-amber-400' : 'border-white/10'} text-center flex flex-col justify-between gap-2">
+            <div class="text-2xl">${item.icon}</div>
+            <div class="text-xs font-bold">${item.name}</div>
+            <button onclick="buyOrEquipCardback('${item.id}')" class="w-full py-1.5 rounded-xl text-[11px] font-extrabold ${equipped ? 'bg-emerald-400 text-slate-950' : owned ? 'bg-white/20 text-white' : 'bg-amber-400 text-slate-950'}">
+              ${equipped ? '✓ Equipado' : owned ? 'Equipar' : `${item.price} 🪙`}
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      document.getElementById('shop-frames-grid').innerHTML = SHOP_FRAMES.map(item => {
+        const owned = userProfile.unlockedFrames.includes(item.id);
+        const equipped = userProfile.equippedFrame === item.id;
+        return `
+          <div class="p-3 rounded-2xl bg-black/45 border ${equipped ? 'border-purple-400' : 'border-white/10'} text-center flex flex-col justify-between gap-2">
+            <div class="w-10 h-10 rounded-full mx-auto flex items-center justify-center bg-slate-800 ${item.id}">${item.icon}</div>
+            <div class="text-xs font-bold">${item.name}</div>
+            <button onclick="buyOrEquipFrame('${item.id}')" class="w-full py-1.5 rounded-xl text-[11px] font-extrabold ${equipped ? 'bg-emerald-400 text-slate-950' : owned ? 'bg-white/20 text-white' : 'bg-purple-400 text-slate-950'}">
+              ${equipped ? '✓ Equipado' : owned ? 'Equipar' : `${item.price} 🪙`}
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      document.getElementById('shop-medals-grid').innerHTML = MEDALS_DEF.map(m => {
+        const unlocked = userProfile.unlockedMedals.includes(m.id);
+        return `
+          <div class="p-3 rounded-2xl ${unlocked ? 'bg-emerald-500/20 border-emerald-400' : 'bg-black/40 border-white/10 opacity-60'} border flex items-center gap-2.5">
+            <span class="text-2xl">${unlocked ? m.icon : '🔒'}</span>
+            <div>
+              <div class="text-xs font-extrabold text-amber-200">${m.name}</div>
+              <div class="text-[11px] opacity-80">${m.desc}</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function buyOrEquipCardback(id) {
+      const item = SHOP_CARDBACKS.find(x => x.id === id);
+      if (!item) return;
+      if (userProfile.unlockedCardbacks.includes(id)) {
+        userProfile.equippedCardback = id;
+      } else {
+        if (userProfile.coins < item.price) return showToast('Moedas insuficientes!', 'error');
+        userProfile.coins -= item.price;
+        userProfile.unlockedCardbacks.push(id);
+        userProfile.equippedCardback = id;
+        playSound('win');
+      }
+      saveProfileStorage();
+      renderShopContent();
+      if (gameState) renderBoard();
+    }
+
+    function buyOrEquipFrame(id) {
+      const item = SHOP_FRAMES.find(x => x.id === id);
+      if (!item) return;
+      if (userProfile.unlockedFrames.includes(id)) {
+        userProfile.equippedFrame = id;
+      } else {
+        if (userProfile.coins < item.price) return showToast('Moedas insuficientes!', 'error');
+        userProfile.coins -= item.price;
+        userProfile.unlockedFrames.push(id);
+        userProfile.equippedFrame = id;
+        playSound('win');
+      }
+      saveProfileStorage();
+      renderShopContent();
+      if (gameState) renderBoard();
+    }
+
+    /* --------------------------------------------------------------------------
+       4. CONFIGURAÇÕES DO LOBBY (BRASÃO, REGRAS DA CASA & P2P COM QR CODE)
+       -------------------------------------------------------------------------- */
+    const lobbyConfig = {
+      soloCount: 2,
+      difficulty: 'medium',
+      localCount: 2,
+      selectedCrest: 'masonry',
+      houseRules: {
+        turbo: false,
+        earthquake: false,
+        sabotage: false
+      }
+    };
+
+    function selectCrest(crestKey, btn) {
+      lobbyConfig.selectedCrest = crestKey;
+      document.querySelectorAll('.crest-btn').forEach(b => {
+        b.className = 'crest-btn text-left p-2.5 rounded-2xl border border-white/15 bg-black/40 hover:border-white/30 transition';
+      });
+      btn.className = 'crest-btn active text-left p-2.5 rounded-2xl border-2 border-amber-400 bg-amber-400/20 transition';
+      playSound('card');
+    }
+
+    function toggleHouseRule(ruleKey, checked) {
+      lobbyConfig.houseRules[ruleKey] = checked;
+      playSound('card');
+    }
+
+    function selectLobbyOpt(key, val, btn) {
+      lobbyConfig[key] = val;
+      btn.parentElement.querySelectorAll('.opt-btn').forEach(b => {
+        b.className = 'opt-btn py-2 rounded-xl text-xs font-bold bg-black/45 border border-white/15';
+      });
+      const activeCls = key === 'localCount' ? 'bg-emerald-400 text-slate-950' : 'bg-amber-400 text-slate-950';
+      btn.className = `opt-btn active py-2 rounded-xl text-xs font-bold ${activeCls}`;
+      playSound('card');
+    }
+
+    // Multiplayer P2P — motor-salas-p2p v0.1.2 (room-net.js, vendored).
+    // O motor é a única autoridade de rede: o host aplica as ações e difunde
+    // STATE versionado; convidados mandam ações por sendProgress e stickers
+    // por sendCustom. Nada de Peer artesanal aqui (sem corrida de destroy,
+    // sem STATE sem versão, sem QR falso).
+    let net = null;
+    let p2pRoomCode = '';
+    let earthquakeAnsweredRound = -1; // rodada do terremoto já respondida (local)
+    let earthquakeTimer = null;
+
+    function myNetId() { return net ? net.getMyId() : null; }
+
+    function localPlayerIdx() {
+      if (!gameState) return 0;
+      if (gameState.mode === 'p2p') {
+        const i = gameState.players.findIndex(p => p.id === myNetId());
+        return i >= 0 ? i : 0;
+      }
+      return 0;
+    }
+    function isLocalPlayer(idx) { return idx === localPlayerIdx(); }
+
+    function ensureNet() {
+      if (net) return net;
+      if (typeof RoomNet === 'undefined') {
+        showToast('Motor de salas ainda não carregou — recarregue a página', 'error');
+        return null;
+      }
+      net = RoomNet.create({
+        prefix: '5t:',
+        peerPrefix: '5towers-guild-',
+        maxPlayers: 4,
+        getProfile: () => ({
+          name: userProfile.name,
+          icon: '🏰',
+          photo: (userProfile.avatar && userProfile.avatar.indexOf('data:image/jpeg') === 0) ? userProfile.avatar : null
+        }),
+        getState: () => gameState,
+        applyState: (state) => { if (state) { gameState = state; showGameScreen(); renderBoard(); } },
+        onLobby: () => { renderP2PLobbyPlayers(); syncLobbyConnected(); },
+        onStart: (state) => { if (state) { gameState = state; showGameScreen(); renderBoard(); } },
+        onState: (state) => { if (state) { gameState = state; showGameScreen(); renderBoard(); } },
+        onMemberJoined: (m, info) => {
+          renderP2PLobbyPlayers();
+          if (info && info.rejoined) { removeProxyBot(m.id); showToast(m.name + ' voltou à sala!'); }
+          else showToast(m.name + ' entrou na sala!');
+        },
+        onMemberLeft: (m, info) => {
+          renderP2PLobbyPlayers();
+          if (info && info.dropped) {
+            showToast(m.name + ' caiu da mesa', 'error');
+            if (gameState && gameState.mode === 'p2p' && net.isHost()) addProxyBot(m);
+          } else showToast(m.name + ' saiu da sala');
+        },
+        onHostChanged: (info) => {
+          if (info.isHost) {
+            showToast('👑 Você agora é o anfitrião!');
+            if (gameState && gameState.mode === 'p2p' && gameState.phase !== 'gameover') {
+              gameState.players.forEach(p => { if (p.connected === false && !p.proxy) addProxyBot({ id: p.id, name: p.name }); });
+              if (gameState.earthquakePending) armEarthquakeTimeout();
+              syncAndRender();
+            }
+          } else showToast('Novo anfitrião na sala');
+          renderP2PLobbyPlayers();
+        },
+        onError: (err) => showToast(err && err.message ? err.message : 'Erro na sala', 'error'),
+        onEvent: (e) => {
+          if (e.type === 'progress') handleNetProgress(e);
+          else if (e.type === 'sticker') {
+            if (e.fromId !== myNetId()) spawnStickerBubble(e.emoji, e.label, e.sender || 'Alguém');
+          } else if (e.type === 'reward') {
+            // Moedas do Telhado 0: cada aparelho só premia o dono da jogada.
+            if (e.playerId === myNetId()) {
+              userProfile.coins += (e.coins || 0);
+              saveProfileStorage();
+              showToast('👑 Telhado (0) fechado! Torre DOBRADA +' + (e.coins || 0) + ' Moedas!');
+            }
+          }
+        }
+      });
+      return net;
+    }
+
+    // Ações do convidado chegam aqui. O host valida vez e fase antes de aplicar;
+    // ação fora da vez/fase é descartada (nunca confie no cliente).
+    function handleNetProgress(e) {
+      if (!net || !net.isHost() || !gameState || gameState.mode !== 'p2p') return;
+      const d = e.data || {};
+      const memberId = e.member && e.member.id;
+      const idx = gameState.players.findIndex(p => p.id === memberId);
+      if (idx < 0) return;
+      if (d.action === 'earthquake_choice') { recordEarthquakeChoice(idx, !!d.protect); return; }
+      if (gameState.turnIdx !== idx) return;
+      if (d.action === 'bid' && gameState.phase === 'bidding') processBid(idx, d.amount, !!d.lightningUsed);
+      else if (d.action === 'take' && gameState.phase === 'selecting') processTakeMarketCards(idx, d.indices);
+      else if (d.action === 'sabotage' && gameState.phase === 'sabotage') processSabotageChoice(idx, d.marketIdx);
+      else if (d.action === 'demolish' && gameState.phase === 'selecting') processDemolishTop(idx, d.suitId);
+      else if (d.action === 'use_crest') processCrestActivation(idx);
+    }
+
+    // Bot-proxy (mesmo padrão do Battle Wordle): quem cai no meio da partida
+    // vira bot conduzido pelo host até voltar (REJOIN remove o proxy).
+    function addProxyBot(m) {
+      if (!gameState || gameState.mode !== 'p2p' || gameState.phase === 'gameover') return;
+      const p = gameState.players.find(x => x.id === m.id);
+      if (!p || p.proxy) return;
+      p.proxy = true;
+      p.isBot = true;
+      p.connected = false;
+      showToast('🤖 ' + (m.name || p.name) + ' caiu — um robô assume o lugar dele.');
+      if (net && net.isHost()) net.publishState();
+      scheduleNextActor();
+    }
+
+    function removeProxyBot(id) {
+      if (!gameState) return;
+      const p = gameState.players.find(x => x.id === id);
+      if (!p || !p.proxy) return;
+      p.proxy = false;
+      p.isBot = false;
+      p.connected = true;
+      if (net && net.isHost()) net.publishState();
+    }
+
+    function syncLobbyConnected() {
+      if (!gameState || !net) return;
+      const lb = net.getLobby();
+      if (!lb) return;
+      let changed = false;
+      gameState.players.forEach(p => {
+        const m = lb.members.find(mm => mm.id === p.id);
+        if (m && p.connected !== (m.connected !== false)) { p.connected = m.connected !== false; changed = true; }
+      });
+      if (changed) renderBoard();
+    }
+
+    async function createP2PRoom() {
+      const n = ensureNet();
+      if (!n) return;
+      try {
+        p2pRoomCode = await n.createRoom();
+        document.getElementById('p2p-lobby-box').classList.remove('hidden');
+        document.getElementById('p2p-room-code').textContent = p2pRoomCode;
+        document.getElementById('p2p-invite-link').textContent = n.getInviteLink() || '';
+        document.getElementById('btn-start-p2p').classList.remove('hidden');
+        document.getElementById('btn-ready-p2p').classList.add('hidden');
+        renderP2PLobbyPlayers();
+        showToast('Sala ' + p2pRoomCode + ' ativa! Compartilhe o código ou o link.');
+      } catch (err) {
+        showToast('Não foi possível criar a sala', 'error');
+      }
+    }
+
+    async function joinP2PRoom(forcedCode = null) {
+      const code = (forcedCode || document.getElementById('join-room-input').value).trim().toUpperCase();
+      if (code.length !== 4) {
+        showToast('Digite o código de 4 letras!', 'error');
+        return;
+      }
+      const n = ensureNet();
+      if (!n) return;
+      try {
+        const res = await n.joinRoom(code);
+        p2pRoomCode = code;
+        document.getElementById('p2p-lobby-box').classList.remove('hidden');
+        document.getElementById('p2p-room-code').textContent = code;
+        document.getElementById('p2p-invite-link').textContent = n.getInviteLink() || '';
+        document.getElementById('btn-start-p2p').classList.add('hidden');
+        document.getElementById('btn-ready-p2p').classList.remove('hidden');
+        renderP2PLobbyPlayers();
+        if (res && res.spectator) showToast('Sala cheia ou partida em andamento — você entrou como espectador e recebe o estado atual.', 'error');
+        else showToast('Entrou na sala ' + code + '! Toque em "Estou Pronto".');
+      } catch (err) {
+        showToast(err && err.message ? err.message : 'Sala não encontrada: ' + code, 'error');
+      }
+    }
+
+    function toggleP2PReady() {
+      if (!net) return;
+      if (net.toggleReady()) {
+        renderP2PLobbyPlayers();
+        showToast('Pronto! Aguardando o anfitrião iniciar.');
+      }
+    }
+
+    function renderP2PLobbyPlayers() {
+      const box = document.getElementById('p2p-players-list');
+      if (!box) return;
+      const members = net ? net.getMembers() : [];
+      if (!members.length) {
+        box.innerHTML = `<div class="text-amber-300 font-bold">👑 ${userProfile.name} (Anfitrião)</div>`;
+        return;
+      }
+      box.innerHTML = members.map(m =>
+        `<div class="${m.isHost ? 'text-amber-300 font-bold' : 'text-sky-200'}">` +
+        `${m.isHost ? '👑 ' : '👤 '}${m.name}` +
+        `${m.connected === false ? ' • offline' : ''}` +
+        `${m.ready ? ' ✓ pronto' : ' … aguardando'}` +
+        `</div>`
+      ).join('');
+    }
+
+    function copyRoomCode() {
+      copyTextFallback(p2pRoomCode);
+      showToast(`Código ${p2pRoomCode} copiado!`);
+    }
+
+    function copyRoomLink() {
+      if (net && net.getInviteLink()) {
+        copyTextFallback(net.getInviteLink());
+        showToast('🔗 Link direto da sala copiado!');
+      }
+    }
+
+    function copyTextFallback(txt) {
+      const el = document.createElement('input');
+      el.value = txt;
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand('copy');
+      document.body.removeChild(el);
+    }
+
+    function resyncP2P() {
+      if (!net || !net.getCode()) {
+        showToast('Você não está numa sala online.', 'error');
+        return;
+      }
+      if (net.isHost()) {
+        net.publishState();
+        showToast('Estado reenviado a todos.');
+      } else {
+        net.requestSync();
+        showToast('Pedido de ressincronização enviado ao anfitrião…');
+      }
+    }
+
+    async function tryResumeSavedRoom() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('room') || params.get('sala')) return; // link de convite tem prioridade
+        const raw = localStorage.getItem('5t:lastHost');
+        if (!raw) return;
+        const code = JSON.parse(raw);
+        const save = JSON.parse(localStorage.getItem('5t:host:' + code) || 'null');
+        if (!save || !save.lobby) return;
+        if (save.savedAt && Date.now() - save.savedAt > 2 * 60 * 60 * 1000) return;
+        const n = ensureNet();
+        if (!n) return;
+        const ok = await n.resumeSavedRoom();
+        if (!ok) return;
+        p2pRoomCode = n.getCode();
+        document.getElementById('p2p-lobby-box').classList.remove('hidden');
+        document.getElementById('p2p-room-code').textContent = p2pRoomCode;
+        document.getElementById('p2p-invite-link').textContent = n.getInviteLink() || '';
+        document.getElementById('btn-start-p2p').classList.toggle('hidden', !n.isHost());
+        document.getElementById('btn-ready-p2p').classList.toggle('hidden', n.isHost());
+        renderP2PLobbyPlayers();
+        showToast('Sala ' + p2pRoomCode + ' retomada!');
+      } catch (e) { /* sem sala salva: segue normal */ }
+    }
+
+    /* --------------------------------------------------------------------------
+       5. BARALHO DE 110 CARTAS, REGRAS OFICIAIS & PONTUAÇÃO TRIANGULAR
+       -------------------------------------------------------------------------- */
+    function buildOfficial110Deck() {
+      const deck = [];
+      let uid = 1;
+      for (let suit = 0; suit < 5; suit++) {
+        for (let val = 0; val <= 15; val++) {
+          const copies = val <= 5 ? 2 : 1;
+          for (let c = 0; c < copies; c++) {
+            deck.push({ id: uid++, suit, value: val });
+          }
+        }
+      }
+      return shuffle(deck);
+    }
+
+    function shuffle(arr) {
+      const a = [...arr];
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [a[i], a[j]] = [a[j], a[i]];
+      }
+      return a;
+    }
+
+    // Valida encaixe na torre (considerando Alvenaria Reforçada +2 se ativa)
+    function canPlaceOnTower(tower, card, masonryActive = false) {
+      if (tower.length === 0) return card.value !== 0; // Telhado 0 não pode ser base
+      const top = tower[tower.length - 1];
+      if (top.value === 0) return false; // Torre fechada
+      if (card.value === 0) return true;  // Telhado fecha torre aberta
+      if (card.value === 9) return true;  // Relíquia 9 vai em qualquer lugar
+      if (top.value === 9) return true;   // Qualquer carta vai sobre 9
+      if (card.value === 8 && top.value === 7) return true; // Salto +1 (7 -> 8)
+      if (masonryActive && card.value <= top.value + 2) return true; // Poder Alvenaria +2
+      return card.value < top.value;
+    }
+
+    // Pontuação Triangular Oficial: 1=1, 2=3, 3=6, 4=10, 5=15...
+    function triangular(n) {
+      return (n * (n + 1)) / 2;
+    }
+
+    function calculateOfficialScore(player, allPlayers, isTurbo = false) {
+      const maxHeightsPerSuit = [0, 0, 0, 0, 0];
+      allPlayers.forEach(pl => {
+        for (let s = 0; s < 5; s++) {
+          if (pl.towers[s].length > maxHeightsPerSuit[s]) {
+            maxHeightsPerSuit[s] = pl.towers[s].length;
+          }
+        }
+      });
+
+      let baseTriangularPts = 0;
+      let tallestBonusPts = 0;
+      let roofMultiplierPts = 0;
+      let closedRoofsCount = 0;
+
+      for (let s = 0; s < 5; s++) {
+        const tower = player.towers[s];
+        const h = tower.length;
+        if (h === 0) continue;
+
+        const isTallest = h === maxHeightsPerSuit[s] && maxHeightsPerSuit[s] > 0;
+        const hasRoofZero = tower[h - 1].value === 0;
+        if (hasRoofZero) closedRoofsCount++;
+
+        const tri = triangular(h);
+        const tallBonus = isTallest ? h * (isTurbo ? 2 : 1) : 0;
+        const subTotal = tri + tallBonus;
+
+        baseTriangularPts += tri;
+        tallestBonusPts += tallBonus;
+        if (hasRoofZero) roofMultiplierPts += subTotal;
+      }
+
+      const penaltyPts = player.rubble.length;
+      const total = baseTriangularPts + tallestBonusPts + roofMultiplierPts - penaltyPts;
+
+      return { baseTriangularPts, tallestBonusPts, roofMultiplierPts, penaltyPts, closedRoofsCount, total };
+    }
+
+    /* --------------------------------------------------------------------------
+       6. FLUXO DA PARTIDA, BRASÕES E REGRAS DA CASA
+       -------------------------------------------------------------------------- */
+    let gameState = null;
+    let localHintIndices = []; // dica é local: nunca vai no STATE compartilhado
+    let gameOverShown = false;
+    let lastMatchSetup = null;
+    let inspectedPlayerIdx = -1;
+
+    function startSoloMatch() {
+      const players = [
+        {
+          id: 'p0', name: userProfile.name, avatar: userProfile.avatar, frame: userProfile.equippedFrame,
+          isBot: false, crest: lobbyConfig.selectedCrest, crestUsed: false, masonryActive: false,
+          towers: [[], [], [], [], []], rubble: []
+        }
+      ];
+      const bots = [
+        { name: 'Bot Íris', bg: '#e11d48', emoji: '👸', crest: 'recycle' },
+        { name: 'Bot Magnus', bg: '#059669', emoji: '⚗️', crest: 'masonry' },
+        { name: 'Bot Kael', bg: '#0284c7', emoji: '🤖', crest: 'lightning' }
+      ];
+      for (let i = 1; i < lobbyConfig.soloCount; i++) {
+        players.push({
+          id: 'p' + i, name: bots[i - 1].name, avatar: makeAvatarSvgUrl(bots[i - 1].bg, bots[i - 1].emoji),
+          frame: 'frame-classic', isBot: true, crest: bots[i - 1].crest, crestUsed: false, masonryActive: false,
+          towers: [[], [], [], [], []], rubble: []
+        });
+      }
+      const setup = { mode: 'solo', players, difficulty: lobbyConfig.difficulty, houseRules: { ...lobbyConfig.houseRules } };
+      lastMatchSetup = setup;
+      beginMatch(setup);
+    }
+
+    function startLocalMatch() {
+      const players = [
+        {
+          id: 'p0', name: userProfile.name, avatar: userProfile.avatar, frame: userProfile.equippedFrame,
+          isBot: false, crest: lobbyConfig.selectedCrest, crestUsed: false, masonryActive: false,
+          towers: [[], [], [], [], []], rubble: []
+        }
+      ];
+      const locals = [
+        { name: 'Arquiteto 2', bg: '#059669', emoji: '🌿', crest: 'recycle' },
+        { name: 'Arquiteto 3', bg: '#0284c7', emoji: '💎', crest: 'lightning' },
+        { name: 'Arquiteto 4', bg: '#7c3aed', emoji: '🔮', crest: 'masonry' }
+      ];
+      for (let i = 1; i < lobbyConfig.localCount; i++) {
+        players.push({
+          id: 'p' + i, name: locals[i - 1].name, avatar: makeAvatarSvgUrl(locals[i - 1].bg, locals[i - 1].emoji),
+          frame: 'frame-classic', isBot: false, crest: locals[i - 1].crest, crestUsed: false, masonryActive: false,
+          towers: [[], [], [], [], []], rubble: []
+        });
+      }
+      const setup = { mode: 'local', players, difficulty: 'medium', houseRules: { ...lobbyConfig.houseRules } };
+      lastMatchSetup = setup;
+      beginMatch(setup);
+    }
+
+    function hostStartP2PMatch() {
+      if (!net || !net.isHost()) {
+        showToast('Só o anfitrião inicia a partida.', 'error');
+        return;
+      }
+      const members = net.getMembers().filter(m => !m.isBot);
+      // O motor exige 2+ humanos prontos; com 1 humano só, completa com bot.
+      if (members.length >= 2 && !net.canStart()) {
+        showToast('Aguardando todos ficarem prontos.', 'error');
+        return;
+      }
+      const players = members.map(m => ({
+        id: m.id,
+        name: m.name,
+        avatar: m.photo || makeAvatarSvgUrl('#0284c7', '📐'),
+        frame: 'frame-classic',
+        isBot: false,
+        // O perfil do motor só carrega nome/ícone/foto: o brasão do convidado
+        // não viaja; convidados entram com Alvenaria. O host usa o escolhido.
+        crest: m.id === net.getMyId() ? lobbyConfig.selectedCrest : 'masonry',
+        crestUsed: false,
+        masonryActive: false,
+        connected: m.connected !== false,
+        towers: [[], [], [], [], []],
+        rubble: []
+      }));
+      if (players.length < 2) {
+        players.push({
+          id: 'bot-guardiao', name: 'Bot Guardião', avatar: makeAvatarSvgUrl('#ea580c', '🦅'),
+          frame: 'frame-classic', isBot: true, crest: 'masonry', crestUsed: false, masonryActive: false,
+          connected: true, towers: [[], [], [], [], []], rubble: []
+        });
+      }
+      const setup = { mode: 'p2p', players, difficulty: 'medium', houseRules: { ...lobbyConfig.houseRules } };
+      lastMatchSetup = setup;
+      gameState = buildMatchState(setup);
+      net.startMatch(gameState);
+      showGameScreen();
+      openMarketRound();
+    }
+
+    function buildMatchState(setup) {
+      inspectedPlayerIdx = -1;
+      gameOverShown = false;
+      localHintIndices = [];
+      const players = setup.players.map(p => ({
+        ...p,
+        crestUsed: false,
+        masonryActive: false,
+        connected: p.connected !== false,
+        proxy: !!p.proxy,
+        towers: [[], [], [], [], []],
+        rubble: []
+      }));
+
+      return {
+        mode: setup.mode,
+        difficulty: setup.difficulty,
+        houseRules: setup.houseRules,
+        deck: buildOfficial110Deck(),
+        discardPile: [],
+        passCount: 1,
+        maxPasses: setup.houseRules.turbo ? 1 : 2,
+        roundNum: 0,
+        players,
+        firstPlayerIdx: 0,
+        turnIdx: 0,
+        phase: 'bidding', // 'bidding' | 'selecting' | 'sabotage' | 'gameover'
+        market: [],
+        blockedMarketIdx: -1,
+        carriedOverCard: null,
+        bids: new Array(players.length).fill(null),
+        highestBid: 0,
+        highestBidder: -1,
+        selectedMarketIndices: [],
+        hintIndices: [],
+        demolishedThisTurn: false,
+        won5CardAuction: false,
+        won5CardAuctionBy: null,
+        earthquakePending: null
+      };
+    }
+
+    function beginMatch(setup) {
+      gameState = buildMatchState(setup);
+      showGameScreen();
+      openMarketRound();
+    }
+
+    function showGameScreen() {
+      document.getElementById('screen-lobby').classList.add('hidden');
+      document.getElementById('screen-game').classList.remove('hidden');
+      document.getElementById('sticker-dock').classList.remove('hidden');
+      document.getElementById('hint-banner').classList.add('hidden');
+    }
+
+    function exitToLobby() {
+      if (gameState && gameState.mode === 'p2p' && net) {
+        net.leaveRoom();
+        net = null;
+        p2pRoomCode = '';
+      }
+      document.getElementById('screen-game').classList.add('hidden');
+      document.getElementById('sticker-dock').classList.add('hidden');
+      document.getElementById('screen-lobby').classList.remove('hidden');
+    }
+
+    function closeGameOverToLobby() {
+      closeModal('modal-gameover');
+      gameOverShown = false;
+      if (gameState && gameState.mode === 'p2p' && net && net.isHost()) net.endMatch();
+      exitToLobby();
+    }
+
+    function rematchGame() {
+      closeModal('modal-gameover');
+      gameOverShown = false;
+      if (!lastMatchSetup) return;
+      if (lastMatchSetup.mode === 'p2p') {
+        if (!net || !net.isHost()) {
+          showToast('Aguardando o anfitrião iniciar a revanche.', 'error');
+          return;
+        }
+        gameState = buildMatchState(lastMatchSetup);
+        // Quem saiu da sala vira bot-proxy já na revanche.
+        gameState.players.forEach(p => {
+          if (!p.isBot && !net.getMembers().some(m => m.id === p.id)) {
+            p.proxy = true;
+            p.isBot = true;
+            p.connected = false;
+          }
+        });
+        net.startMatch(gameState);
+        showGameScreen();
+        openMarketRound();
+        return;
+      }
+      beginMatch(lastMatchSetup);
+    }
+
+    function drawFromOfficialDeck(n) {
+      const drawn = [];
+      for (let i = 0; i < n; i++) {
+        if (gameState.deck.length === 0) {
+          if (gameState.passCount >= gameState.maxPasses || gameState.discardPile.length === 0) {
+            break;
+          }
+          gameState.deck = shuffle(gameState.discardPile);
+          gameState.discardPile = [];
+          gameState.passCount++;
+          showToast('🔄 Baralho reembaralhado! Última passagem!');
+        }
+        drawn.push(gameState.deck.pop());
+      }
+      return drawn;
+    }
+
+    function openMarketRound() {
+      gameState.roundNum++;
+
+      // Regra da Casa: Terremoto nos Canteiros a cada 4 rodadas.
+      // Só a autoridade dispara (host / aparelho único). No P2P o convidado
+      // nunca abre o mercado sozinho: recebe o STATE do host.
+      if (gameState.houseRules.earthquake && gameState.roundNum > 1 && gameState.roundNum % 4 === 0) {
+        const triggerPlayer = gameState.players.find(p => p.rubble.length >= 3);
+        if (triggerPlayer) {
+          if (gameState.mode === 'p2p' && net && !net.isHost()) return;
+          triggerEarthquakeEvent(triggerPlayer);
+          return;
+        }
+      }
+
+      continueOpenMarket();
+    }
+
+    function continueOpenMarket() {
+      let cards = [];
+      let blockedIdx = -1;
+
+      if (gameState.carriedOverCard) {
+        const drawn = drawFromOfficialDeck(4);
+        if (drawn.length < 4) return finishMatch();
+        cards = [gameState.carriedOverCard, ...drawn];
+        blockedIdx = 0; // A carta sabotada fica bloqueada com cone de obra neste turno
+        gameState.carriedOverCard = null;
+      } else {
+        cards = drawFromOfficialDeck(5);
+        if (cards.length < 5) return finishMatch();
+      }
+
+      gameState.market = cards;
+      gameState.blockedMarketIdx = blockedIdx;
+      gameState.phase = 'bidding';
+      gameState.bids = new Array(gameState.players.length).fill(null);
+      gameState.highestBid = 0;
+      gameState.highestBidder = -1;
+      gameState.turnIdx = gameState.firstPlayerIdx;
+      gameState.selectedMarketIndices = [];
+      gameState.hintIndices = [];
+      localHintIndices = [];
+      gameState.demolishedThisTurn = false;
+
+      syncAndRender();
+      scheduleNextActor();
+    }
+
+    // Regra da Casa: Terremoto nos Canteiros.
+    // ANTES: cada aparelho abria o modal e aplicava o abalo sozinho, com o
+    // seu próprio protectedIdx — os estados divergiam. AGORA: só o host
+    // dispara (gameState.earthquakePending vai no STATE); cada jogador
+    // responde se protege ou não (sendProgress no P2P); o host aplica a
+    // todos de uma vez quando todos responderem ou após 20 s.
+    function triggerEarthquakeEvent(culprit) {
+      if (gameState.mode === 'p2p') {
+        gameState.earthquakePending = {
+          round: gameState.roundNum,
+          culprit: culprit.name,
+          culpritRubble: culprit.rubble.length,
+          choices: {}
+        };
+        syncAndRender();
+        armEarthquakeTimeout();
+        return;
+      }
+      // Solo/local: um só aparelho, fluxo antigo.
+      const meIdx = gameState.mode === 'local' ? gameState.turnIdx : 0;
+      const me = gameState.players[meIdx >= 0 ? meIdx : 0];
+      const hasTowers = me && me.towers.some(t => t.length > 0);
+      if (hasTowers) {
+        document.getElementById('earthquake-desc').innerHTML =
+          `<strong>${culprit.name}</strong> acumulou ${culprit.rubble.length} cartas no Entulho e provocou um abalo! O topo da torre mais baixa de cada jogador vai desabar. Deseja gastar <strong>10 moedas</strong> para escorar sua obra?`;
+        openModal('modal-earthquake');
+      } else {
+        applyEarthquakeToAll(-1);
+        continueOpenMarket();
+      }
+    }
+
+    function armEarthquakeTimeout() {
+      clearTimeout(earthquakeTimer);
+      earthquakeTimer = setTimeout(() => {
+        if (gameState && gameState.earthquakePending && net && net.isHost()) resolveEarthquakeHost();
+      }, 20000);
+    }
+
+    function maybeShowEarthquakeModal() {
+      const ep = gameState && gameState.earthquakePending;
+      if (!ep) { closeModal('modal-earthquake'); return; }
+      if (gameState.mode !== 'p2p' || earthquakeAnsweredRound === ep.round) return;
+      const me = gameState.players[localPlayerIdx()];
+      if (!me || !me.towers.some(t => t.length > 0)) { answerEarthquake(false); return; }
+      document.getElementById('earthquake-desc').innerHTML =
+        `<strong>${ep.culprit}</strong> acumulou ${ep.culpritRubble} cartas no Entulho e provocou um abalo! O topo da torre mais baixa de cada jogador vai desabar. Deseja gastar <strong>10 moedas</strong> para escorar sua obra?`;
+      openModal('modal-earthquake');
+    }
+
+    // Resposta local ao modal do terremoto (botões Proteger / Aceitar).
+    function answerEarthquake(pay) {
+      const ep = gameState && gameState.earthquakePending;
+      if (!ep) return;
+      closeModal('modal-earthquake');
+      earthquakeAnsweredRound = ep.round;
+      if (pay) {
+        if (userProfile.coins >= 10) {
+          userProfile.coins -= 10;
+          saveProfileStorage();
+          showToast('🛡️ Sua obra foi escorada e resistiu ao terremoto!');
+        } else {
+          pay = false;
+          showToast('Moedas insuficientes! O terremoto atingiu suas torres.', 'error');
+        }
+      }
+      if (gameState.mode === 'p2p' && net && !net.isHost()) {
+        net.sendProgress({ action: 'earthquake_choice', protect: pay });
+      } else if (gameState.mode === 'p2p') {
+        recordEarthquakeChoice(localPlayerIdx(), pay);
+      }
+    }
+
+    function recordEarthquakeChoice(idx, protect) {
+      const ep = gameState && gameState.earthquakePending;
+      if (!ep) return;
+      ep.choices[idx] = protect;
+      const humans = gameState.players.filter(p => !p.isBot);
+      const allAnswered = humans.every(p => {
+        const i = gameState.players.indexOf(p);
+        return ep.choices[i] !== undefined;
+      });
+      if (allAnswered) resolveEarthquakeHost();
+      else syncAndRender();
+    }
+
+    function resolveEarthquakeHost() {
+      const ep = gameState && gameState.earthquakePending;
+      if (!ep) return;
+      clearTimeout(earthquakeTimer);
+      const protectedIdx = Object.keys(ep.choices).filter(k => ep.choices[k]).map(k => parseInt(k, 10));
+      gameState.earthquakePending = null;
+      applyEarthquakeToAll(protectedIdx);
+      continueOpenMarket();
+    }
+
+    function resolveEarthquake(payToProtect) {
+      if (gameState && gameState.mode === 'p2p') { answerEarthquake(payToProtect); return; }
+      closeModal('modal-earthquake');
+      const meIdx = gameState.mode === 'p2p' ? localPlayerIdx() : (gameState.mode === 'local' ? gameState.turnIdx : 0);
+      let protectedIdx = -1;
+      if (payToProtect) {
+        if (userProfile.coins >= 10) {
+          userProfile.coins -= 10;
+          saveProfileStorage();
+          protectedIdx = meIdx >= 0 ? meIdx : 0;
+          showToast('🛡️ Sua obra foi escorada e resistiu ao terremoto!');
+        } else {
+          showToast('Moedas insuficientes! O terremoto atingiu suas torres.', 'error');
+        }
+      }
+      applyEarthquakeToAll(protectedIdx);
+      continueOpenMarket();
+    }
+
+    function applyEarthquakeToAll(protectedIdx) {
+      const prot = new Set(Array.isArray(protectedIdx) ? protectedIdx : [protectedIdx]);
+      playSound('demolish');
+      gameState.players.forEach((p, idx) => {
+        if (prot.has(idx)) return;
+        let lowestSuit = -1;
+        let minLen = 999;
+        for (let s = 0; s < 5; s++) {
+          const len = p.towers[s].length;
+          if (len > 0 && p.towers[s][len - 1].value !== 0 && len < minLen) {
+            minLen = len;
+            lowestSuit = s;
+          }
+        }
+        if (lowestSuit >= 0) {
+          const fallen = p.towers[lowestSuit].pop();
+          gameState.discardPile.push(fallen);
+        }
+      });
+      showToast('🌋 Terremoto! O topo das torres mais baixas desabou!');
+    }
+
+    function syncAndRender() {
+      if (gameState.mode === 'p2p' && net && net.isHost()) net.publishState();
+      renderBoard();
+    }
+
+    function isLocalActorTurn() {
+      const p = gameState.players[gameState.turnIdx];
+      if (!p || p.isBot) return false;
+      if (gameState.mode === 'p2p') return p.id === myNetId();
+      return true;
+    }
+
+    // Ativação dos Brasões de Mestre Construtor (1x por partida)
+    function activateCrestPower() {
+      if (!isLocalActorTurn()) return;
+      const idx = gameState.turnIdx;
+      if (gameState.mode === 'p2p' && net && !net.isHost()) {
+        net.sendProgress({ action: 'use_crest' });
+        return;
+      }
+      processCrestActivation(idx);
+    }
+
+    function processCrestActivation(playerIdx) {
+      const p = gameState.players[playerIdx];
+      if (!p || p.crestUsed) return;
+
+      if (p.crest === 'masonry') {
+        p.crestUsed = true;
+        p.masonryActive = true;
+        playSound('win');
+        showToast('🧱 Alvenaria Reforçada ativa! Você pode subir até +2 nesta rodada!');
+        syncAndRender();
+      } else if (p.crest === 'recycle') {
+        if (p.rubble.length === 0) {
+          showToast('Seu Entulho está vazio! Nada para reciclar.', 'error');
+          return;
+        }
+        const topRubble = p.rubble[p.rubble.length - 1];
+        if (canPlaceOnTower(p.towers[topRubble.suit], topRubble, p.masonryActive)) {
+          p.rubble.pop();
+          p.towers[topRubble.suit].push(topRubble);
+          p.crestUsed = true;
+          playSound('build');
+          showToast(`♻️ Reciclagem Limpa! ${SUITS[topRubble.suit].short} (${topRubble.value}) voltou para a torre!`);
+          syncAndRender();
+        } else {
+          showToast(`A carta ${SUITS[topRubble.suit].short} (${topRubble.value}) do Entulho não cabe na torre agora.`, 'error');
+        }
+      } else if (p.crest === 'lightning') {
+        if (gameState.phase !== 'bidding' || gameState.highestBid === 0) {
+          showToast('Use o Lance Relâmpago durante o leilão quando já houver um lance!', 'error');
+          return;
+        }
+        p.crestUsed = true;
+        playSound('win');
+        showToast(`⚡ Lance Relâmpago! ${p.name} empatou o lance ${gameState.highestBid} e venceu!`);
+        processBid(playerIdx, gameState.highestBid, true);
+      }
+    }
+
+    function submitBid(amount) {
+      if (!isLocalActorTurn()) return;
+      const idx = gameState.turnIdx;
+      if (gameState.mode === 'p2p' && net && !net.isHost()) {
+        net.sendProgress({ action: 'bid', amount });
+        return;
+      }
+      processBid(idx, amount, false);
+    }
+
+    function processBid(playerIdx, amount, lightningUsed = false) {
+      if (gameState.phase !== 'bidding' || gameState.turnIdx !== playerIdx) return;
+      const availableCards = gameState.market.filter((_, i) => i !== gameState.blockedMarketIdx).length;
+      if (amount > availableCards) return;
+      if (!lightningUsed && amount > 0 && amount <= gameState.highestBid) return;
+
+      gameState.bids[playerIdx] = amount;
+      if (lightningUsed || amount > gameState.highestBid) {
+        gameState.highestBid = amount;
+        gameState.highestBidder = playerIdx;
+        playSound('bid');
+      } else {
+        playSound('card');
+      }
+
+      const everyoneActed = gameState.bids.every(b => b !== null);
+      if (everyoneActed || gameState.highestBid === availableCards || lightningUsed) {
+        if (gameState.highestBidder === -1) {
+          showToast('Todos passaram! Mercado descartado.');
+          gameState.discardPile.push(...gameState.market);
+          gameState.firstPlayerIdx = (gameState.firstPlayerIdx + 1) % gameState.players.length;
+          openMarketRound();
+          return;
+        }
+        if (gameState.highestBid === 5 && gameState.highestBidder >= 0 && !gameState.players[gameState.highestBidder].isBot) {
+          gameState.won5CardAuction = true;
+          gameState.won5CardAuctionBy = gameState.players[gameState.highestBidder].id;
+        }
+        gameState.phase = 'selecting';
+        gameState.turnIdx = gameState.highestBidder;
+        gameState.firstPlayerIdx = (gameState.firstPlayerIdx + 1) % gameState.players.length;
+        gameState.selectedMarketIndices = [];
+        gameState.demolishedThisTurn = false;
+        syncAndRender();
+        scheduleNextActor();
+        return;
+      }
+
+      gameState.turnIdx = (gameState.turnIdx + 1) % gameState.players.length;
+      gameState.demolishedThisTurn = false;
+      syncAndRender();
+      scheduleNextActor();
+    }
+
+    function toggleMarketCardSelection(idx) {
+      if (!isLocalActorTurn()) return;
+      if (idx === gameState.blockedMarketIdx) {
+        showToast('🚧 Esta carta está interditada pelo Cone de Obra neste turno!', 'error');
+        return;
+      }
+
+      if (gameState.phase === 'sabotage') {
+        const pIdx = gameState.turnIdx;
+        if (gameState.mode === 'p2p' && net && !net.isHost()) {
+          net.sendProgress({ action: 'sabotage', marketIdx: idx });
+        } else {
+          processSabotageChoice(pIdx, idx);
+        }
+        return;
+      }
+
+      if (gameState.phase !== 'selecting') return;
+      const found = gameState.selectedMarketIndices.indexOf(idx);
+      if (found >= 0) {
+        gameState.selectedMarketIndices.splice(found, 1);
+        playSound('card');
+      } else {
+        if (gameState.selectedMarketIndices.length < gameState.highestBid) {
+          gameState.selectedMarketIndices.push(idx);
+          playSound('card');
+        } else {
+          showToast(`Seu lance vencedor foi ${gameState.highestBid}. Desmarque uma carta antes.`);
+        }
+      }
+      renderBoard();
+    }
+
+    function confirmTakeMarketCards() {
+      if (gameState.selectedMarketIndices.length !== gameState.highestBid) return;
+      const idx = gameState.turnIdx;
+      if (gameState.mode === 'p2p' && net && !net.isHost()) {
+        net.sendProgress({ action: 'take', indices: [...gameState.selectedMarketIndices] });
+        return;
+      }
+      processTakeMarketCards(idx, gameState.selectedMarketIndices);
+    }
+
+    function processTakeMarketCards(playerIdx, indices) {
+      const player = gameState.players[playerIdx];
+      const chosen = indices.map(i => gameState.market[i]);
+      const leftover = gameState.market.filter((_, i) => !indices.includes(i));
+
+      chosen.sort((a, b) => {
+        if (a.value === 0) return 1;
+        if (b.value === 0) return -1;
+        if (a.value === 9) return 1;
+        if (b.value === 9) return -1;
+        return b.value - a.value;
+      });
+
+      let built = 0;
+      let penalized = 0;
+
+      chosen.forEach(card => {
+        const tower = player.towers[card.suit];
+        if (canPlaceOnTower(tower, card, player.masonryActive)) {
+          tower.push(card);
+          built++;
+          if (card.value === 0 && !player.isBot) {
+            if (gameState.mode === 'p2p') {
+              // O host avisa via CUSTOM; cada aparelho premia só o dono da jogada.
+              if (net && net.isHost()) net.sendCustom('reward', { playerId: player.id, coins: 15 });
+            } else {
+              userProfile.coins += 15;
+              saveProfileStorage();
+              showToast('👑 Telhado (0) fechado! Torre DOBRADA +15 Moedas!');
+            }
+          }
+        } else {
+          player.rubble.push(card);
+          penalized++;
+        }
+      });
+
+      player.masonryActive = false; // Consome efeito da alvenaria da rodada
+
+      if (built > 0) playSound('build');
+      if (penalized > 0) {
+        playSound('demolish');
+        showToast(`${player.name}: +${built} andar(es), ${penalized} foi para o Entulho (-1 pt).`);
+      }
+
+      // Regra da Casa: Sabotagem de Leilão (Cone de Obra)
+      if (gameState.houseRules.sabotage && leftover.length > 0) {
+        gameState.market = leftover;
+        gameState.blockedMarketIdx = -1;
+        gameState.phase = 'sabotage';
+        syncAndRender();
+        scheduleNextActor();
+        return;
+      }
+
+      gameState.discardPile.push(...leftover);
+      openMarketRound();
+    }
+
+    function processSabotageChoice(playerIdx, marketIdx) {
+      const sabotaged = gameState.market[marketIdx];
+      const others = gameState.market.filter((_, i) => i !== marketIdx);
+      gameState.discardPile.push(...others);
+      gameState.carriedOverCard = sabotaged;
+      playSound('bid');
+      showToast(`🚧 Cone de Obra colocado em ${SUITS[sabotaged.suit].short} (${sabotaged.value})!`);
+      openMarketRound();
+    }
+
+    function demolishTowerTop(suitId) {
+      if (!isLocalActorTurn() || inspectedPlayerIdx !== -1) return;
+      if (gameState.phase !== 'selecting') {
+        showToast('Só dá para demolir na hora de construir (após vencer o leilão).', 'error');
+        return;
+      }
+      if (gameState.demolishedThisTurn) {
+        showToast('Você já demoliu um topo neste turno.');
+        return;
+      }
+      const idx = gameState.turnIdx;
+      if (gameState.mode === 'p2p' && net && !net.isHost()) {
+        net.sendProgress({ action: 'demolish', suitId });
+        return;
+      }
+      processDemolishTop(idx, suitId);
+    }
+
+    function processDemolishTop(playerIdx, suitId) {
+      if (gameState.phase !== 'selecting' || gameState.turnIdx !== playerIdx || gameState.demolishedThisTurn) return;
+      const player = gameState.players[playerIdx];
+      const tower = player.towers[suitId];
+      if (!tower || tower.length === 0) return;
+
+      const removed = tower.pop();
+      player.rubble.push(removed);
+      gameState.demolishedThisTurn = true;
+      playSound('demolish');
+      showToast(`💥 Topo de ${SUITS[suitId].short} (${removed.value}) demolido para o Entulho (-1 pt)!`);
+      syncAndRender();
+    }
+
+    /* --------------------------------------------------------------------------
+       7. FIM DE JOGO, PLACAR TRIANGULAR & MEDALHAS
+       -------------------------------------------------------------------------- */
+    function finishMatch() {
+      gameState.phase = 'gameover';
+      if (gameState.mode === 'p2p' && net && net.isHost()) net.publishState();
+      showGameOverModal();
+    }
+
+    // Modal de fim de jogo, puro a partir do gameState. Roda 1x por aparelho
+    // (gameOverShown): no host via finishMatch; no convidado via renderBoard
+    // quando o STATE com phase 'gameover' chega — antes o convidado nunca via
+    // o placar final. Prêmios e medalhas só para o jogador local deste aparelho
+    // (antes, playerIdx===0 premiava o host pelo feito do convidado).
+    function showGameOverModal() {
+      if (!gameState || gameOverShown) return;
+      gameOverShown = true;
+
+      const isTurbo = gameState.houseRules.turbo;
+      const results = gameState.players.map((p, idx) => ({
+        player: p,
+        idx,
+        score: calculateOfficialScore(p, gameState.players, isTurbo)
+      })).sort((a, b) => b.score.total - a.score.total);
+
+      const champ = results[0];
+      document.getElementById('winner-announcement').innerHTML =
+        `<strong>${champ.player.name}</strong> venceu com <strong class="text-amber-300">${champ.score.total} pontos</strong>!`;
+
+      // Verifica conquistas e moedas do jogador humano DESTE aparelho.
+      const meIdx = localPlayerIdx();
+      const meRes = results.find(r => r.idx === meIdx && !r.player.isBot);
+      if (meRes) {
+        if (meRes.score.closedRoofsCount >= 3) unlockMedal('cupola_king');
+        if (gameState.won5CardAuction && gameState.won5CardAuctionBy === gameState.players[meIdx].id) unlockMedal('perfect_bluff');
+        if (champ.idx === meIdx) {
+          if (meRes.score.penaltyPts === 0) unlockMedal('impeccable');
+          const reward = gameState.difficulty === 'hard' ? 65 : gameState.difficulty === 'medium' ? 45 : 30;
+          userProfile.coins += reward;
+          saveProfileStorage();
+          showToast(`🏆 Vitória! +${reward} Moedas de Ouro!`);
+        }
+      }
+
+      document.getElementById('final-scoreboard').innerHTML = results.map((r, pos) => `
+        <div class="p-3 rounded-2xl ${pos === 0 ? 'bg-amber-400/20 border-2 border-amber-400' : 'bg-black/45 border border-white/10'} flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <span class="font-title font-black text-lg w-6">${pos === 0 ? '🥇' : pos === 1 ? '🥈' : pos === 2 ? '🥉' : '4º'}</span>
+            <img src="${r.player.avatar}" class="w-9 h-9 rounded-full object-cover ${r.player.frame || 'frame-classic'}"/>
+            <div>
+              <div class="font-bold text-sm text-amber-100">${r.player.name}${r.player.proxy ? ' 🤖' : ''}${r.player.connected === false ? ' • OFFLINE' : ''}</div>
+              <div class="text-[11px] text-amber-200/75">
+                Triangular: +${r.score.baseTriangularPts} | Maior Torre: +${r.score.tallestBonusPts} | Telhado 0 (2x): +${r.score.roofMultiplierPts} | Entulho: -${r.score.penaltyPts}
+              </div>
+            </div>
+          </div>
+          <div class="font-number font-black text-2xl text-amber-300">${r.score.total}</div>
+        </div>
+      `).join('');
+
+      playSound('win');
+      document.getElementById('modal-gameover').classList.remove('hidden');
+    }
+
+    /* --------------------------------------------------------------------------
+       8. IA (3 NÍVEIS) & DICA DO MESTRE ARQUITETO
+       -------------------------------------------------------------------------- */
+    function evaluateOptimalMove(player, marketCards, difficulty, blockedIdx = -1) {
+      let best = { indices: [], valueScore: -999 };
+      const validIndices = marketCards.map((_, i) => i).filter(i => i !== blockedIdx);
+
+      for (let mask = 1; mask < (1 << validIndices.length); mask++) {
+        const indices = [];
+        const subset = [];
+        for (let b = 0; b < validIndices.length; b++) {
+          if (mask & (1 << b)) {
+            const realIdx = validIndices[b];
+            indices.push(realIdx);
+            subset.push(marketCards[realIdx]);
+          }
+        }
+
+        const simTowers = player.towers.map(t => [...t]);
+        subset.sort((a, b) => (a.value === 0 ? 1 : b.value === 0 ? -1 : b.value - a.value));
+
+        let score = 0;
+        subset.forEach(c => {
+          if (canPlaceOnTower(simTowers[c.suit], c, player.masonryActive)) {
+            simTowers[c.suit].push(c);
+            const h = simTowers[c.suit].length;
+            score += (difficulty === 'hard' ? h * 1.4 + 1.5 : 2.3);
+            if (c.value === 0) score += triangular(h) * 1.3;
+            if (difficulty === 'hard' && (c.value === 9 || c.value === 8)) score += 1.1;
+          } else {
+            score -= (difficulty === 'easy' ? 0.8 : 2.8);
+          }
+        });
+
+        if (score > best.valueScore) {
+          best = { indices, valueScore: score };
+        }
+      }
+      return best;
+    }
+
+    function scheduleNextActor() {
+      if (!gameState || gameState.phase === 'gameover') return;
+      const actor = gameState.players[gameState.turnIdx];
+
+      if (gameState.mode === 'local' && !actor.isBot && gameState.phase === 'bidding') {
+        document.getElementById('pass-target-name').textContent = actor.name;
+        document.getElementById('modal-pass-device').classList.remove('hidden');
+        return;
+      }
+
+      if (!actor.isBot) return;
+      if (gameState.mode === 'p2p' && net && !net.isHost()) return;
+
+      setTimeout(() => {
+        if (!gameState || gameState.phase === 'gameover') return;
+        const bot = gameState.players[gameState.turnIdx];
+        if (!bot || !bot.isBot) return;
+
+        if (gameState.phase === 'sabotage') {
+          processSabotageChoice(gameState.turnIdx, chooseSabotageCard(bot));
+          return;
+        }
+
+        const plan = evaluateOptimalMove(bot, gameState.market, gameState.difficulty, gameState.blockedMarketIdx);
+
+        if (gameState.phase === 'bidding') {
+          let bid = plan.indices.length;
+          if (gameState.difficulty === 'easy' && Math.random() < 0.35) bid = Math.min(4, bid + 1);
+          if (bid > gameState.highestBid && plan.valueScore > 0.6) {
+            if (Math.random() < 0.25) {
+              const taunts = [['🔨', 'Meu Leilão!'], ['🏛️', 'Obra-Prima!'], ['🎭', 'Blefe!']];
+              const t = taunts[Math.floor(Math.random() * taunts.length)];
+              spawnStickerBubble(t[0], t[1], bot.name);
+            }
+            processBid(gameState.turnIdx, bid, false);
+          } else {
+            processBid(gameState.turnIdx, 0, false);
+          }
+        } else if (gameState.phase === 'selecting') {
+          processTakeMarketCards(gameState.turnIdx, plan.indices);
+        }
+      }, 850);
+    }
+
+    // Sabotagem do bot: leva para a próxima rodada (bloqueada) a carta menos
+    // útil — a que o bot não consegue construir e que menos adversários aproveitam.
+    function chooseSabotageCard(bot) {
+      let bestIdx = 0, bestScore = Infinity;
+      gameState.market.forEach((card, i) => {
+        let score = 0;
+        if (canPlaceOnTower(bot.towers[card.suit], card, bot.masonryActive)) score += 3;
+        gameState.players.forEach(p => {
+          if (p !== bot && canPlaceOnTower(p.towers[card.suit], card, false)) score += 1;
+        });
+        score += card.value / 20; // desempate: valores baixos primeiro
+        if (score < bestScore) { bestScore = score; bestIdx = i; }
+      });
+      return bestIdx;
+    }
+
+    function confirmPassDevice() {
+      document.getElementById('modal-pass-device').classList.add('hidden');
+      renderBoard();
+    }
+
+    function useArchitectHint() {
+      if (!gameState || gameState.phase === 'gameover') return;
+      if (userProfile.coins < 15) {
+        showToast('Moedas insuficientes! Toque nas moedas no topo para coletar seu bônus.', 'error');
+        return;
+      }
+
+      const myIdx = gameState.mode === 'p2p' ? localPlayerIdx() : gameState.turnIdx;
+      const me = gameState.players[myIdx >= 0 ? myIdx : 0];
+      const plan = evaluateOptimalMove(me, gameState.market, 'hard', gameState.blockedMarketIdx);
+
+      userProfile.coins -= 15;
+      saveProfileStorage();
+      playSound('win');
+
+      if (gameState.mode === 'p2p') localHintIndices = plan.indices;
+      else gameState.hintIndices = plan.indices;
+      const list = plan.indices.map(i => `${SUITS[gameState.market[i].suit].short} (${gameState.market[i].value})`).join(', ');
+
+      document.getElementById('hint-text').innerHTML = plan.valueScore <= 0
+        ? `Mestre Arquiteto: Nenhuma carta encaixa bem agora. Recomendo <strong>Passar</strong> ou demolir um topo antes!`
+        : `Mestre Arquiteto: Aposte <strong>${plan.indices.length} carta(s)</strong> para construir <strong>${list}</strong>!`;
+      document.getElementById('hint-banner').classList.remove('hidden');
+      renderBoard();
+    }
+
+    /* --------------------------------------------------------------------------
+       9. STICKERS ANIMADOS
+       -------------------------------------------------------------------------- */
+    function sendSticker(emoji, label) {
+      playSound('sticker');
+      spawnStickerBubble(emoji, label, userProfile.name);
+      if (net && net.getCode()) net.sendCustom('sticker', { emoji, label, sender: userProfile.name, fromId: myNetId() });
+    }
+
+    function spawnStickerBubble(emoji, label, sender) {
+      const stage = document.getElementById('sticker-stage');
+      const div = document.createElement('div');
+      div.style.marginLeft = `${(Math.random() - 0.5) * 180}px`;
+      div.className = 'sticker-bubble board-panel board-gold-frame px-4 py-2.5 rounded-3xl flex flex-col items-center shadow-2xl';
+      div.innerHTML = `
+        <span class="text-4xl sm:text-5xl drop-shadow">${emoji}</span>
+        <span class="font-title font-black text-xs sm:text-sm text-amber-300 mt-1">${label}</span>
+        <span class="text-[10px] opacity-80">${sender}</span>
+      `;
+      stage.appendChild(div);
+      setTimeout(() => div.remove(), 2750);
+    }
+
+    /* --------------------------------------------------------------------------
+       10. RENDERIZAÇÃO DAS CARTAS ILUSTRADAS E DO TABULEIRO
+       -------------------------------------------------------------------------- */
+    /* Carta redesenhada: a altura da torre cresce com o valor (1–15, um andar
+       a cada 2 pontos — valores diferentes têm que parecer diferentes), cada
+       naipe tem silhueta própria (telhado + janelas), índices nos dois cantos
+       e moldura dourada com textura. As regras não mudam: só o desenho. */
+    function renderIllustratedCard(card, isBlocked = false) {
+      const suit = SUITS[card.suit];
+      const cbMeta = SHOP_CARDBACKS.find(x => x.id === userProfile.equippedCardback) || SHOP_CARDBACKS[0];
+
+      let badge = '';
+      if (card.value === 0) badge = '<span class="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-300 text-slate-950 shadow">0 • 2X TELHADO</span>';
+      else if (card.value === 9) badge = '<span class="text-[9px] font-black px-1.5 py-0.5 rounded bg-purple-300 text-slate-950 shadow">9 • CORINGA</span>';
+      else if (card.value === 8) badge = '<span class="text-[9px] font-black px-1.5 py-0.5 rounded bg-cyan-300 text-slate-950 shadow">8 • SALTO +1</span>';
+
+      const W = 70, BASE = 74, FH = 5.6;
+
+      // Janela de um andar — formato próprio de cada naipe.
+      function windowSvg(cx, cy, s) {
+        if (suit.id === 0) return `<rect x="${cx - s / 2}" y="${cy - s / 2}" width="${s}" height="${s}" rx="0.5" fill="#fef9c3" stroke="${suit.dark}" stroke-width="0.6"/>`;
+        if (suit.id === 1) return `<rect x="${cx - s / 2}" y="${cy - s / 2}" width="${s}" height="${s * 1.25}" rx="1" fill="#fecdd3" stroke="${suit.dark}" stroke-width="0.6"/><line x1="${cx - s / 2 - 1}" y1="${cy - s / 2}" x2="${cx + s / 2 + 1}" y2="${cy - s / 2}" stroke="#7f1d1d" stroke-width="0.8"/>`;
+        if (suit.id === 2) return `<polygon points="${cx},${cy - s / 2} ${cx + s / 2},${cy} ${cx},${cy + s / 2} ${cx - s / 2},${cy}" fill="#e0f2fe" stroke="${suit.dark}" stroke-width="0.6"/>`;
+        if (suit.id === 3) return `<path d="M ${cx - s / 2} ${cy + s / 2} L ${cx - s / 2} ${cy} A ${s / 2} ${s / 2} 0 0 1 ${cx + s / 2} ${cy} L ${cx + s / 2} ${cy + s / 2} Z" fill="#d1fae5" stroke="${suit.dark}" stroke-width="0.6"/>`;
+        return `<path d="M ${cx - s / 2} ${cy + s / 2} L ${cx - s / 2} ${cy} A ${s / 2} ${s / 2} 0 0 1 ${cx + s / 2} ${cy} L ${cx + s / 2} ${cy + s / 2} Z" fill="#fef3c7" stroke="${suit.dark}" stroke-width="0.6"/>`;
+      }
+
+      // Um andar da torre (f = 0 é o térreo). Largura afunila subindo.
+      function floorSvg(f) {
+        const w = 48 - f * 2.4;
+        const x = (W - w) / 2;
+        const y = BASE - (f + 1) * FH;
+        const cy = y + FH / 2;
+        let wins = '';
+        if (w >= 34) {
+          wins = windowSvg(x + w * 0.28, cy, 3.2) + windowSvg(x + w * 0.72, cy, 3.2);
+        } else {
+          wins = windowSvg(W / 2, cy, 3.2);
+        }
+        return `<rect x="${x}" y="${y}" width="${w}" height="${FH - 0.5}" rx="1" fill="${suit.secondary}" fill-opacity="${0.72 + f * 0.035}" stroke="${suit.dark}" stroke-width="0.9"/>` + wins;
+      }
+
+      // Telhado/coroa próprio de cada naipe sobre o último andar.
+      function roofSvg(total) {
+        const w = 48 - (total - 1) * 2.4;
+        const topY = BASE - total * FH;
+        const cx = W / 2;
+        if (suit.id === 0) {
+          // Castelo: ameias de pedra
+          let m = '';
+          for (let i = -1; i <= 1; i++) m += `<rect x="${cx + i * (w / 3) - 3}" y="${topY - 5}" width="6" height="5" rx="0.5" fill="${suit.secondary}" stroke="${suit.dark}" stroke-width="0.8"/>`;
+          return m + `<rect x="${(W - w) / 2}" y="${topY - 1.5}" width="${w}" height="2.5" fill="${suit.secondary}" stroke="${suit.dark}" stroke-width="0.8"/>`;
+        }
+        if (suit.id === 1) {
+          // Pagode: beiral curvo com pontas viradas para cima
+          return `<path d="M ${cx - w / 2 - 5} ${topY + 1} Q ${cx - w / 4} ${topY - 8} ${cx} ${topY - 6} Q ${cx + w / 4} ${topY - 8} ${cx + w / 2 + 5} ${topY + 1} Q ${cx} ${topY - 2} ${cx - w / 2 - 5} ${topY + 1} Z" fill="#dc2626" stroke="#7f1d1d" stroke-width="0.9"/><rect x="${cx - 1.5}" y="${topY - 10}" width="3" height="4" fill="#fbbf24"/>`;
+        }
+        if (suit.id === 2) {
+          // Cristal: ponta facetada
+          return `<polygon points="${cx},${topY - 11} ${cx + 7},${topY - 1} ${cx},${topY + 1} ${cx - 7},${topY - 1}" fill="#bae6fd" stroke="#ffffff" stroke-width="0.9"/><line x1="${cx}" y1="${topY - 11}" x2="${cx}" y2="${topY}" stroke="#ffffff" stroke-width="0.7"/>`;
+        }
+        if (suit.id === 3) {
+          // Jardim: cúpula de folhas
+          return `<path d="M ${cx - w / 2} ${topY} A ${w / 2} ${w / 3} 0 0 1 ${cx + w / 2} ${topY} Z" fill="#34d399" stroke="#065f46" stroke-width="0.9"/><circle cx="${cx - 5}" cy="${topY - 4}" r="2.2" fill="#6ee7b7"/><circle cx="${cx + 4}" cy="${topY - 6}" r="2.2" fill="#a7f3d0"/>`;
+        }
+        // Fortaleza: cúpula dourada com pináculo
+        return `<path d="M ${cx - w / 2} ${topY} A ${w / 2} ${w / 2.4} 0 0 1 ${cx + w / 2} ${topY} Z" fill="#fbbf24" stroke="#92400e" stroke-width="0.9"/><line x1="${cx}" y1="${topY - w / 2.4}" x2="${cx}" y2="${topY - w / 2.4 - 4}" stroke="#92400e" stroke-width="1.2"/><circle cx="${cx}" cy="${topY - w / 2.4 - 5}" r="1.6" fill="#fde047"/>`;
+      }
+
+      let illustration = '';
+      if (card.value === 0) {
+        // Telhado 0: torre de 3 andares + grande cúpula dourada e bandeira.
+        for (let f = 0; f < 3; f++) illustration += floorSvg(f);
+        const topY = BASE - 3 * FH;
+        illustration += `<path d="M 13 ${topY} L 35 ${topY - 13} L 57 ${topY} Z" fill="#fbbf24" stroke="#92400e" stroke-width="1.2"/>` +
+          `<line x1="35" y1="${topY - 13}" x2="35" y2="${topY - 20}" stroke="#fde047" stroke-width="1.6"/>` +
+          `<polygon points="35,${topY - 20} 44,${topY - 17.5} 35,${topY - 15}" fill="#ef4444"/>`;
+      } else if (card.value === 9) {
+        // Relíquia 9: 2 andares + grande diamante coringa ao centro.
+        for (let f = 0; f < 2; f++) illustration += floorSvg(f);
+        illustration += `<polygon points="35,26 47,40 35,54 23,40" fill="#e879f9" stroke="#ffffff" stroke-width="1.4"/>` +
+          `<polygon points="35,32 41,40 35,48 29,40" fill="#f5d0fe" stroke="#a21caf" stroke-width="0.7"/>`;
+      } else {
+        // Torre normal: 1 andar a cada 2 pontos (1→1, 15→8 andares).
+        const total = Math.ceil(card.value / 2);
+        for (let f = 0; f < total; f++) illustration += floorSvg(f);
+        illustration += roofSvg(total);
+        if (card.value === 8) {
+          illustration += `<polygon points="52,14 46,26 51,26 45,38 57,24 51.5,24 57,14" fill="#fde047" stroke="#a16207" stroke-width="0.8"/>`;
+        }
+      }
+
+      return `
+        <div class="w-full h-full rounded-2xl bg-gradient-to-b ${suit.bgGrad} border-2 ${suit.border} ${cbMeta.style} p-1.5 sm:p-2 flex flex-col justify-between relative overflow-hidden shadow-[inset_0_0_0_1px_rgba(253,224,71,0.45)]">
+          <div class="absolute inset-0 opacity-[0.06] pointer-events-none" style="background-image:repeating-linear-gradient(45deg,#fff 0 1px,transparent 1px 7px)"></div>
+          ${isBlocked ? `<div class="absolute inset-0 bg-black/65 z-20 flex flex-col items-center justify-center p-1 text-center"><span class="text-3xl">🚧</span><span class="text-[9px] font-black uppercase bg-amber-400 text-slate-950 px-1.5 py-0.5 rounded mt-1">Interditada</span></div>` : ''}
+          <div class="flex items-center justify-between relative z-10">
+            <span class="font-number font-bold text-base sm:text-xl px-1.5 py-0.5 rounded-lg ${suit.badgeBg} leading-none shadow ring-1 ring-black/20">${card.value}</span>
+            <span class="text-sm sm:text-base drop-shadow">${suit.icon}</span>
+            <span class="font-number font-bold text-xs sm:text-sm px-1 py-0.5 rounded-md bg-black/35 ${suit.text} leading-none">${card.value}</span>
+          </div>
+
+          <svg viewBox="0 0 70 80" class="w-full h-14 sm:h-[4.75rem] my-0.5 drop-shadow-md relative z-10">${illustration}</svg>
+
+          <div class="text-center relative z-10">
+            <div class="text-[10px] sm:text-xs font-extrabold tracking-wide uppercase ${suit.text} truncate">${suit.short}</div>
+            <div class="h-4 flex items-center justify-center mt-0.5">${badge}</div>
+          </div>
+          <span class="absolute bottom-1 right-1.5 z-10 font-number font-bold text-[10px] leading-none px-1 rounded bg-black/40 ${suit.text} rotate-180">${card.value}</span>
+        </div>
+      `;
+    }
+
+    function inspectPlayerTowers(idx) {
+      inspectedPlayerIdx = idx;
+      renderBoard();
+    }
+
+    function renderBoard() {
+      if (!gameState) return;
+      if (gameState.phase === 'gameover' && !gameOverShown) showGameOverModal();
+      maybeShowEarthquakeModal();
+      document.getElementById('btn-resync').classList.toggle('hidden', gameState.mode !== 'p2p');
+
+      const isTurbo = gameState.houseRules.turbo;
+      document.getElementById('ui-deck-count').textContent = gameState.deck.length;
+      document.getElementById('ui-pass-count').textContent = `${gameState.passCount}/${gameState.maxPasses}`;
+      document.getElementById('ui-round-num').textContent = gameState.roundNum;
+
+      // Badges das Regras da Casa ativas
+      const hrBadges = [];
+      if (gameState.houseRules.turbo) hrBadges.push('<span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-200 border border-amber-400/40">⚡ Turbo</span>');
+      if (gameState.houseRules.earthquake) hrBadges.push('<span class="text-[10px] px-2 py-0.5 rounded-full bg-rose-400/20 text-rose-200 border border-rose-400/40">🌋 Terremoto</span>');
+      if (gameState.houseRules.sabotage) hrBadges.push('<span class="text-[10px] px-2 py-0.5 rounded-full bg-sky-400/20 text-sky-200 border border-sky-400/40">🚧 Sabotagem</span>');
+      document.getElementById('active-house-badges').innerHTML = hrBadges.join('');
+
+      // Botão do Brasão do jogador local
+      const meIdx = gameState.mode === 'p2p' ? localPlayerIdx() : (gameState.mode === 'local' ? gameState.turnIdx : 0);
+      const mePlayer = gameState.players[meIdx >= 0 ? meIdx : 0];
+      const crestBtn = document.getElementById('btn-crest-power');
+      if (mePlayer) {
+        const crestInfo = {
+          masonry: ['🧱', 'Alvenaria +2'],
+          recycle: ['♻️', 'Reciclagem'],
+          lightning: ['⚡', 'Lance Relâmpago']
+        }[mePlayer.crest] || ['🛡️', 'Poder'];
+
+        document.getElementById('crest-btn-icon').textContent = crestInfo[0];
+        document.getElementById('crest-btn-label').textContent = mePlayer.crestUsed ? 'Poder Usado' : `${crestInfo[1]} (1x)`;
+        crestBtn.disabled = mePlayer.crestUsed || !isLocalActorTurn();
+        crestBtn.className = `px-3 py-1.5 rounded-xl font-extrabold text-xs shadow transition flex items-center gap-1 ${
+          mePlayer.crestUsed ? 'bg-white/10 opacity-45 cursor-not-allowed' : 'bg-gradient-to-b from-purple-400 to-indigo-600 text-white hover:brightness-110 active:scale-95'
+        }`;
+      }
+
+      // 1. Barra de Jogadores
+      document.getElementById('players-bar').innerHTML = gameState.players.map((p, idx) => {
+        const sc = calculateOfficialScore(p, gameState.players, isTurbo);
+        const isTurn = idx === gameState.turnIdx;
+        const isFirst = idx === gameState.firstPlayerIdx;
+        const bid = gameState.bids[idx];
+        let bidTag = '';
+        if (gameState.phase === 'bidding' && bid !== null) {
+          bidTag = bid === 0
+            ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-white/15 opacity-75">Passou</span>`
+            : `<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-300 text-slate-950 font-black">Lance ${bid}</span>`;
+        }
+        return `
+          <button type="button" onclick="inspectPlayerTowers(${idx})" title="Clique para ver as torres de ${p.name}"
+            class="flex items-center gap-2 px-2.5 py-1.5 rounded-2xl border-2 text-left transition ${isTurn ? 'border-amber-300 bg-amber-400/20 shadow-lg' : 'border-white/10 bg-black/40 hover:border-white/30'}">
+            <div class="relative">
+              <img src="${p.avatar}" class="w-7 h-7 rounded-full object-cover ${p.frame || 'frame-classic'}"/>
+              ${isFirst ? '<span title="Primeiro Jogador" class="absolute -top-1.5 -left-1.5 text-[10px]">🚩</span>' : ''}
+            </div>
+            <div class="leading-tight">
+              <div class="text-xs font-bold flex items-center gap-1">
+                <span class="max-w-[82px] truncate">${p.name}${p.proxy ? ' 🤖' : ''}${p.connected === false ? ' • OFFLINE' : ''}</span>
+                ${bidTag}
+              </div>
+              <div class="text-[11px] text-emerald-300 font-extrabold">${sc.total} pts</div>
+            </div>
+          </button>
+        `;
+      }).join('');
+
+      // 2. Controles de Fase
+      const actor = gameState.players[gameState.turnIdx];
+      const phaseBadge = document.getElementById('phase-badge');
+      const turnInst = document.getElementById('turn-instruction');
+      const controls = document.getElementById('action-controls');
+
+      document.getElementById('first-player-indicator').textContent = `🚩 1º: ${gameState.players[gameState.firstPlayerIdx].name}`;
+
+      if (gameState.phase === 'bidding') {
+        phaseBadge.textContent = 'Fase 1 • Leilão';
+        turnInst.innerHTML = isLocalActorTurn()
+          ? `Sua vez, <span class="text-amber-300">${actor.name}</span>! Quantas cartas deseja arrematar?`
+          : `Aguardando lance de <span class="text-amber-300">${actor.name}</span>...`;
+
+        if (isLocalActorTurn()) {
+          const maxBiddable = gameState.market.filter((_, i) => i !== gameState.blockedMarketIdx).length;
+          let html = `<button onclick="submitBid(0)" class="px-3 py-2 rounded-xl text-xs font-bold bg-white/15 hover:bg-white/25 border border-white/25">Passar</button>`;
+          for (let b = 1; b <= maxBiddable; b++) {
+            const disabled = b <= gameState.highestBid;
+            html += `
+              <button ${disabled ? 'disabled' : `onclick="submitBid(${b})"`}
+                class="px-3.5 py-2 rounded-xl text-xs font-black transition ${disabled ? 'opacity-25 bg-black/50 cursor-not-allowed' : 'bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 shadow hover:scale-105 active:scale-95'}">
+                Pegar ${b}
+              </button>
+            `;
+          }
+          controls.innerHTML = html;
+        } else {
+          controls.innerHTML = `<span class="text-xs text-amber-200/75 animate-pulse">Calculando lance...</span>`;
+        }
+      } else if (gameState.phase === 'selecting') {
+        phaseBadge.textContent = `Fase 2 • Escolher ${gameState.highestBid}`;
+        turnInst.innerHTML = isLocalActorTurn()
+          ? `<span class="text-emerald-300">${actor.name}</span> venceu! Selecione <strong>${gameState.highestBid}</strong> carta(s) do mercado:`
+          : `<span class="text-emerald-300">${actor.name}</span> está pegando ${gameState.highestBid} carta(s)...`;
+
+        if (isLocalActorTurn()) {
+          const ok = gameState.selectedMarketIndices.length === gameState.highestBid;
+          controls.innerHTML = `
+            <button ${ok ? 'onclick="confirmTakeMarketCards()"' : 'disabled'}
+              class="px-4 py-2 rounded-xl text-xs font-black transition ${ok ? 'bg-gradient-to-b from-emerald-300 to-emerald-500 text-slate-950 shadow-lg animate-bounce' : 'bg-white/10 opacity-40 cursor-not-allowed'}">
+              ✓ Construir (${gameState.selectedMarketIndices.length}/${gameState.highestBid})
+            </button>
+          `;
+        } else {
+          controls.innerHTML = '';
+        }
+      } else if (gameState.phase === 'sabotage') {
+        phaseBadge.textContent = '🚧 Sabotagem de Leilão';
+        turnInst.innerHTML = isLocalActorTurn()
+          ? `Clique em <strong>1 carta restante</strong> para interditar com o Cone de Obra na próxima rodada!`
+          : `<span class="text-sky-300">${actor.name}</span> está escolhendo onde colocar o Cone de Obra...`;
+        controls.innerHTML = '';
+      }
+
+      // 3. Mercado Central
+      document.getElementById('market-cards').innerHTML = gameState.market.map((card, idx) => {
+        const sel = gameState.selectedMarketIndices.includes(idx);
+        const hint = (gameState.mode === 'p2p' ? localHintIndices : gameState.hintIndices).includes(idx);
+        const blocked = idx === gameState.blockedMarketIdx;
+        return `
+          <div onclick="toggleMarketCardSelection(${idx})"
+               class="bg-card aspect-[3/4.2] rounded-2xl ${sel ? 'selected' : ''} ${hint ? 'hint-glow' : ''} ${blocked ? 'blocked-cone' : ''}">
+            ${renderIllustratedCard(card, blocked)}
+          </div>
+        `;
+      }).join('');
+
+      // 4. Torres do Jogador Exibido
+      let defaultIdx = 0;
+      if (gameState.mode === 'local') defaultIdx = gameState.turnIdx;
+      else if (gameState.mode === 'p2p') defaultIdx = localPlayerIdx();
+
+      const targetIdx = inspectedPlayerIdx >= 0 ? inspectedPlayerIdx : defaultIdx;
+      const viewed = gameState.players[targetIdx];
+      const vScore = calculateOfficialScore(viewed, gameState.players, isTurbo);
+
+      const vAv = document.getElementById('viewed-player-avatar');
+      vAv.src = viewed.avatar;
+      vAv.className = `w-9 h-9 rounded-full object-cover shadow ${viewed.frame || 'frame-classic'}`;
+      document.getElementById('viewed-player-name').textContent = viewed.name;
+      document.getElementById('viewed-player-score').textContent = `${vScore.total} pts`;
+      document.getElementById('viewed-rubble-count').textContent = `${viewed.rubble.length} carta(s) (-${vScore.penaltyPts} pts)`;
+
+      const backBtn = document.getElementById('btn-back-my-towers');
+      if (inspectedPlayerIdx >= 0 && inspectedPlayerIdx !== defaultIdx) backBtn.classList.remove('hidden');
+      else backBtn.classList.add('hidden');
+
+      const maxSuitHeights = [0, 0, 0, 0, 0];
+      gameState.players.forEach(pl => {
+        for (let s = 0; s < 5; s++) {
+          if (pl.towers[s].length > maxSuitHeights[s]) maxSuitHeights[s] = pl.towers[s].length;
+        }
+      });
+
+      const canDemolishThisView = isLocalActorTurn() && targetIdx === defaultIdx && !gameState.demolishedThisTurn && gameState.phase === 'selecting';
+
+      document.getElementById('player-towers-grid').innerHTML = SUITS.map((suit) => {
+        const stack = viewed.towers[suit.id];
+        const h = stack.length;
+        const hasRoof = h > 0 && stack[h - 1].value === 0;
+        const isTallest = h > 0 && h === maxSuitHeights[suit.id];
+        const mult = hasRoof ? 2 : 1;
+        const towerPts = (triangular(h) + (isTallest ? h * (isTurbo ? 2 : 1) : 0)) * mult;
+
+        let stackVisual = '';
+        if (h === 0) {
+          stackVisual = `
+            <div class="h-32 rounded-2xl border-2 border-dashed border-amber-200/20 flex flex-col items-center justify-center text-center p-1.5 opacity-60">
+              <span class="text-2xl mb-1">${suit.icon}</span>
+              <span class="text-[10px] font-bold uppercase">${suit.short}</span>
+              <span class="text-[9px] opacity-75">Vazia (15 → 1)</span>
+            </div>
+          `;
+        } else {
+          const topDown = [...stack].reverse();
+          stackVisual = topDown.map((card, rIdx) => {
+            const isTop = rIdx === 0;
+            if (isTop) {
+              return `
+                <div ${canDemolishThisView ? `onclick="demolishTowerTop(${suit.id})" title="Clique para DEMOLIR este topo (${card.value})"` : ''}
+                     style="z-index: 30;"
+                     class="stacked-card-item rounded-2xl bg-gradient-to-b ${suit.bgGrad} border-2 ${suit.border} p-1.5 sm:p-2 ${canDemolishThisView ? 'cursor-pointer' : ''}">
+                  <div class="flex items-center justify-between">
+                    <span class="font-number font-bold text-base sm:text-lg px-1.5 py-0.5 rounded-lg ${suit.badgeBg} leading-none">${card.value}</span>
+                    <span class="text-xs sm:text-sm">${card.value === 0 ? '👑2X' : card.value === 9 ? '🔮' : card.value === 8 ? '⚡' : suit.icon}</span>
+                  </div>
+                  <div class="text-center text-[10px] font-extrabold ${suit.text} mt-1 truncate">
+                    ${card.value === 0 ? 'TELHADO (2X)' : card.value === 9 ? 'RELÍQUIA' : card.value === 8 ? 'SALTO +1' : `Topo: ${card.value}`}
+                  </div>
+                </div>
+              `;
+            } else {
+              return `
+                <div style="z-index: ${29 - rIdx};"
+                     class="stacked-card-item -mt-1 pt-3 pb-1.5 px-2 rounded-b-xl bg-gradient-to-r ${suit.bgGrad} border-x-2 border-b-2 ${suit.border} flex items-center justify-between text-xs font-bold" title="${suit.short} • ${card.value}">
+                  <span class="font-number px-1.5 py-0.5 rounded ${suit.badgeBg} leading-tight">${card.value}</span>
+                  <span class="text-[10px] font-extrabold ${suit.text}">${suit.short}</span>
+                  <span class="opacity-80 text-[10px]">${suit.icon}</span>
+                </div>
+              `;
+            }
+          }).join('');
+        }
+
+        return `
+          <div class="tower-column rounded-2xl bg-black/40 border-2 ${hasRoof ? 'border-amber-300 shadow-lg shadow-amber-500/20' : isTallest ? 'border-emerald-400/70' : 'border-white/10'} p-1.5 sm:p-2 flex flex-col justify-between">
+            <div class="flex flex-col">${stackVisual}</div>
+            <div class="mt-2 pt-1.5 border-t border-white/15 text-center">
+              <div class="text-[10px] sm:text-xs font-extrabold uppercase ${suit.text} truncate">${suit.short}</div>
+              <div class="text-[10px] font-bold text-amber-200/90">${h} and. • ${towerPts} pts ${isTallest ? '🏆' : ''}</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    /* --------------------------------------------------------------------------
+       11. UTILITÁRIOS DE UI & PWA
+       -------------------------------------------------------------------------- */
+    function showToast(msg, type = 'info') {
+      const box = document.getElementById('toast-container');
+      const div = document.createElement('div');
+      div.className = `px-4 py-2 rounded-2xl text-xs sm:text-sm font-bold shadow-xl border backdrop-blur-md transition-all ${
+        type === 'error'
+          ? 'bg-rose-950/95 border-rose-400 text-rose-100'
+          : 'bg-[#2a170c]/95 border-amber-400 text-amber-100'
+      }`;
+      div.textContent = msg;
+      box.appendChild(div);
+      setTimeout(() => {
+        div.style.opacity = '0';
+        setTimeout(() => div.remove(), 300);
+      }, 2800);
+    }
+
+    function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
+    function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+
+    function registerServiceWorker() {
+      if (!('serviceWorker' in navigator)) return;
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      registerServiceWorker();
+      const exists = loadProfile();
+      if (!exists) openOnboarding();
+
+      // Link de convite: o motor usa ?room=XXXX; aceita também ?sala=XXXX.
+      const params = new URLSearchParams(window.location.search);
+      const roomParam = params.get('room') || params.get('sala');
+      if (roomParam && roomParam.length === 4) {
+        document.getElementById('join-room-input').value = roomParam.toUpperCase();
+        showToast(`Código de convite ${roomParam.toUpperCase()} detectado! Clique em Entrar.`);
+      } else {
+        tryResumeSavedRoom();
+      }
+    });
+  </script>
+</body>
+</html>
